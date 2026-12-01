@@ -18,6 +18,7 @@ check that cannot fire look identical.
 import ast
 import fnmatch
 import importlib.machinery
+import io
 import os
 import posixpath
 import re
@@ -26,8 +27,8 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from collections.abc import Generator
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -214,19 +215,17 @@ NOT_PROSE = ("#", "- ", "* ", "|", ">")
 # same walks. A question that reads the working tree, the index or the refs, ls-files, diff,
 # check-attr, for-each-ref, has one answer for the life of one run, because a run changes none
 # of them and the plants change exactly them between runs; so it is remembered from the moment
-# a run starts to the moment it ends and never across runs. A write, add, rm or branch, is never
-# remembered and never answered from memory.
+# a run starts to the moment it ends and never across runs. A write, add, rm or branch, is not
+# asked here. The proofs make each one through `refusal`, which remembers nothing and keeps what
+# git said.
 HISTORY_COMMANDS = ("log", "show", "rev-list", "rev-parse", "ls-tree")
 HISTORY_ANSWERS: dict[tuple[str, ...], str] = {}
-WRITE_COMMANDS = ("add", "rm", "branch")
 RUN_ANSWERS: dict[tuple[str, ...], str] | None = None
 
 
 def memory_for(command: str) -> dict[tuple[str, ...], str] | None:
-    """Where an answer to this subcommand is kept, the process's memory for history, the run's for the rest, nowhere for a write."""
-    if command in HISTORY_COMMANDS:
-        return HISTORY_ANSWERS
-    return None if command in WRITE_COMMANDS else RUN_ANSWERS
+    """Where an answer to this subcommand is kept, the process's memory for history and the run's for the rest."""
+    return HISTORY_ANSWERS if command in HISTORY_COMMANDS else RUN_ANSWERS
 
 
 @contextmanager
@@ -1926,6 +1925,55 @@ def expect(problems: list[str], needle: str, label: str) -> int:
     return wrong(f"{label} did not raise {needle!r}")
 
 
+class NotPlanted(Exception):
+    """A git write a proof stands on was refused, so the proof has judged nothing; it carries the call, git's exit status and git's own words."""
+
+
+# The git writes of the proofs that still stand, an index entry or a branch, each under the call that takes
+# it back and beside what git said when a proof tried and was refused, empty until then. The proofs end with none.
+PLANTED_IN_GIT: dict[tuple[str, ...], str] = {}
+
+
+def refusal(*args: str, root: Path = ROOT, env: dict[str, str] | None = None) -> str:
+    """One git write, never remembered and never read as an answer, which comes back as nothing when git did it and otherwise as the call, its exit status and what git said."""
+    # The arguments are this script's own constants and git is the tool the family runs on.
+    done = subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603, S607
+    if done.returncode == 0:
+        return ""
+    return f"git {' '.join(args)} exited {done.returncode}: {' '.join(done.stderr.split()) or 'git said nothing'}"
+
+
+def plant_git(made: tuple[str, ...], back: tuple[str, ...]) -> None:
+    """Make one git write a proof stands on and keep the call that takes it back; a refusal stops the proof, because a plant git never held shows a rule neither working nor broken."""
+    said = refusal(*made)
+    if said:
+        raise NotPlanted(said)
+    PLANTED_IN_GIT[back] = ""
+
+
+def unplant_git(back: tuple[str, ...]) -> None:
+    """Take back one git write this run made and leave alone one it never made; a refusal is kept beside the call and named when the proofs end, so the rest of a cleanup still runs."""
+    if back in PLANTED_IN_GIT:
+        PLANTED_IN_GIT[back] = refusal(*back)
+        if not PLANTED_IN_GIT[back]:
+            del PLANTED_IN_GIT[back]
+
+
+def track(rel: str) -> None:
+    """Enter a planted path in the index by intent-to-add, so the checks that read the tracked tree see it."""
+    plant_git(("add", "-N", "--", rel), ("rm", "--cached", "-q", "--", rel))
+
+
+def untrack(rel: str) -> None:
+    """Take a planted path out of the index again, where this run entered it."""
+    unplant_git(("rm", "--cached", "-q", "--", rel))
+
+
+def still_planted() -> list[str]:
+    """Each git write of the proofs that still stands, as what git said in refusing its take-back, or as the take-back no proof asked for."""
+    return [said or f"git {' '.join(back)} was never asked" for back, said in PLANTED_IN_GIT.items()]
+
+
 def restore(path: Path, original: bytes | None) -> None:
     """Put a borrowed file back as it was, or remove it when it did not exist."""
     if original is None:
@@ -2021,11 +2069,11 @@ def prove_tracked_plants() -> int:
         target = ROOT / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        git("add", "-N", "--", rel)
         try:
+            track(rel)
             failures += expect(run()[0], needle, f"tracked plant {rel}")
         finally:
-            git("rm", "--cached", "-q", "--", rel)
+            untrack(rel)
             remove_planted(target, ROOT)
     return failures
 
@@ -2035,14 +2083,14 @@ def prove_owned_citation_line() -> int:
     rel = "docs/PLANTED-OWNED.md"
     target = ROOT / rel
     target.write_text("# Planted\n\nThe wire form is \"decision 0001\", the style's decision 0001, Planted.\n", encoding="utf-8")
-    git("add", "-N", "--", rel)
     try:
+        track(rel)
         noise = [p for p in run()[0] if rel in p and "by bare number" in p]
         if not noise:
             return 0
         return wrong(f"an owned citation on the same line was reported as bare: {noise}")
     finally:
-        git("rm", "--cached", "-q", "--", rel)
+        untrack(rel)
         remove_planted(target, ROOT)
 
 
@@ -2054,8 +2102,8 @@ def prove_declared_dashes() -> int:
     target = ROOT / rel
     attributes.write_bytes((original or b"") + f"\n{rel} linguist-generated\n".encode())
     target.write_text("\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\n", encoding="utf-8")
-    git("add", "-N", "--", rel)
     try:
+        track(rel)
         outcome = run()
         noise = [p for p in outcome[0] if rel in p and "carries" in p]
         noise += [a for a in outcome[1] if rel in a and "inflated vocabulary" in a]
@@ -2063,7 +2111,7 @@ def prove_declared_dashes() -> int:
             return 0
         return wrong(f"a declared file over the budget was counted or advised: {noise}")
     finally:
-        git("rm", "--cached", "-q", "--", rel)
+        untrack(rel)
         remove_planted(target, ROOT)
         restore(attributes, original)
 
@@ -2084,18 +2132,18 @@ NESTED_PARTS = {
 def planted_nest(parts: tuple[str, ...]) -> tuple[list[str], list[str]]:
     """The findings and the advice that name the plant, with the named parts planted and tracked for one run."""
     rels = [NESTED_PARTS[part][0] for part in parts]
-    for part, rel in zip(parts, rels, strict=True):
-        target = ROOT / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(NESTED_PARTS[part][1], encoding="utf-8")
-        git("add", "-N", "--", rel)
     try:
+        for part, rel in zip(parts, rels, strict=True):
+            target = ROOT / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(NESTED_PARTS[part][1], encoding="utf-8")
+            track(rel)
         with run_memory():
             problems, advice, _ = run()
             advise_spelling(advice)
     finally:
         for rel in rels:
-            git("rm", "--cached", "-q", "--", rel)
+            untrack(rel)
             remove_planted(ROOT / rel, ROOT)
     return [p for p in problems if NESTED_PLANT in p], [a for a in advice if NESTED_PLANT in a]
 
@@ -2128,11 +2176,11 @@ def prove_overlay_guide() -> int:
         return 0
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("# A public guide\n\n\u2014 \u2014 \u2014\n", encoding="utf-8")
-    git("add", "-N", "--", rel)
     try:
+        track(rel)
         problems = run()[0]
     finally:
-        git("rm", "--cached", "-q", "--", rel)
+        untrack(rel)
         remove_planted(target, ROOT)
     failures = expect(problems, f"{rel} carries 3 em dashes", "a guide in the overlay folder")
     if any("carries a guide of its own" in p for p in problems):
@@ -2149,11 +2197,11 @@ def prove_record_dashes() -> int:
     rel = f"docs/decisions/{free_number(decisions, 900)}-planted-dashes.md"
     target = ROOT / rel
     target.write_text(f"# {rel[15:19]}. Planted dashes\n\nStatus: Accepted\nDate: 2026-01-01\n\n\u2014 \u2014 \u2014\n", encoding="utf-8")
-    git("add", "-N", "--", rel)
     try:
+        track(rel)
         return expect(run()[0], f"{rel} carries 3 em dashes; the budget is {EM_DASH_BUDGET} per file", "a record over the budget born now")
     finally:
-        git("rm", "--cached", "-q", "--", rel)
+        untrack(rel)
         target.unlink(missing_ok=True)
 
 
@@ -2208,10 +2256,11 @@ def fixture_env(**extra: str) -> dict[str, str]:
 
 
 def fixture_git(root: Path, *args: str, day: date | None = None) -> None:
-    """One git call in a tree of a proof's own making, which must succeed, a commit dated at noon of the day given."""
-    # The arguments are this script's own constants and git is the tool the family runs on.
+    """One git call in a tree of a proof's own making, a commit dated at noon of the day given; a refusal stops the proof in git's own words."""
     dated = {} if day is None else dict.fromkeys(("GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"), f"{day.isoformat()}T12:00:00")
-    subprocess.run(["git", *args], cwd=root, env=fixture_env(**dated), capture_output=True, check=True)  # noqa: S603, S607
+    said = refusal(*args, root=root, env=fixture_env(**dated))
+    if said:
+        raise NotPlanted(said)
 
 
 # The entries the queue-age proof plants, each beside the empty line of the section it takes the place of.
@@ -2901,12 +2950,12 @@ def prove_spelling_reach() -> int:
         print("spelling reach plants skipped: codespell is not on PATH")
         return failures
     turned = ROOT / SPELLING_TURNED
-    for rel in (*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED):
-        target = ROOT / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
-        git("add", "-N", "--", rel)
     try:
+        for rel in (*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED):
+            target = ROOT / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
+            track(rel)
         # The path git tracks as a file becomes a folder on disk, which the tool would walk if it were handed it.
         turned.unlink()
         turned.mkdir()
@@ -2926,7 +2975,7 @@ def prove_spelling_reach() -> int:
     finally:
         shutil.rmtree(turned, ignore_errors=True)
         for rel in (*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED):
-            git("rm", "--cached", "-q", "--", rel)
+            untrack(rel)
             remove_planted(ROOT / rel, ROOT)
     return failures
 
@@ -2956,17 +3005,220 @@ def prove_ignored_term() -> int:
             ignore.write_bytes(had)
 
 
+# The branch the stale-branch proof plants at main's tip, and the call that takes it back.
+STALE_BRANCH = "planted-stale-branch"
+STALE_BRANCH_BACK = ("branch", "-D", STALE_BRANCH)
+
+
 def prove_stale_branch() -> int:
     """A local branch already merged into main is reported, and the branch is removed again."""
     if not local_main():
         print("stale branch plant skipped: no local branch named main")
         return 0
-    name = "planted-stale-branch"
-    git("branch", name, "main")
     try:
-        return expect(run()[0], f"branch {name} is already merged into main", "the stale branch plant")
+        plant_git(("branch", STALE_BRANCH, "main"), STALE_BRANCH_BACK)
+        return expect(run()[0], f"branch {STALE_BRANCH} is already merged into main", "the stale branch plant")
     finally:
-        git("branch", "-D", name)
+        unplant_git(STALE_BRANCH_BACK)
+
+
+def prove_refused_branch() -> int:
+    """Where the planted branch's name is taken, the stale-branch proof stops in git's words and leaves standing the branch it did not make."""
+    if not local_main():
+        print("refused branch plant skipped: no local branch named main")
+        return 0
+    said = refusal("branch", STALE_BRANCH, "main")
+    if said:
+        raise NotPlanted(said)
+    failures = 0
+    try:
+        if not stops_or_skips(prove_stale_branch):
+            failures += wrong("the stale-branch proof judged a branch it could not make")
+    finally:
+        if refusal("rev-parse", "--verify", "--quiet", f"refs/heads/{STALE_BRANCH}"):
+            failures += wrong("the stale-branch proof removed a branch it did not make")
+        else:
+            PLANTED_IN_GIT[STALE_BRANCH_BACK] = ""
+            unplant_git(STALE_BRANCH_BACK)
+    return failures
+
+
+def stops_or_skips(proof: Callable[[], int]) -> bool:
+    """Whether a proof stopped on a refused plant or skipped by a reason it printed, its output kept off the terminal."""
+    said = io.StringIO()
+    try:
+        with redirect_stdout(said):
+            proof()
+    except NotPlanted:
+        return True
+    return "skipped" in said.getvalue()
+
+
+def tree_state() -> str:
+    """What git sees changed or untracked in this project's tree, which a proof stopped by a refusal must leave as it found it."""
+    return git("status", "--porcelain", "--untracked-files=all", "--", ".")
+
+
+# The proofs that plant in the index, each of which an index git cannot write must stop before the audit runs.
+INDEX_PROOFS = (
+    prove_tracked_plants,
+    prove_owned_citation_line,
+    prove_record_dashes,
+    prove_declared_dashes,
+    prove_nested_project,
+    prove_overlay_guide,
+    prove_spelling_reach,
+)
+
+
+def prove_refused_index() -> int:
+    """With the index where git cannot write it, each proof that plants there stops in git's words or skips by its own, none judges a plant git never held, and no planted file stays."""
+    before = tree_state()
+    held = os.environ.get("GIT_INDEX_FILE")
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        os.environ["GIT_INDEX_FILE"] = str(Path(scratch) / "absent" / "index")
+        try:
+            for proof in INDEX_PROOFS:
+                if not stops_or_skips(proof):
+                    failures += wrong(f"{proof.__name__} judged a plant the index never held")
+        finally:
+            if held is None:
+                del os.environ["GIT_INDEX_FILE"]
+            else:
+                os.environ["GIT_INDEX_FILE"] = held
+    if PLANTED_IN_GIT or tree_state() != before:
+        failures += wrong("a proof stopped by a refused plant left a file in the tree or a plant in the selftest's own count")
+    return failures
+
+
+def prove_refusal_words() -> int:
+    """A git write git refuses comes back as the call, its exit status and git's own words, one git does comes back as nothing, and a refused plant stops its proof and is not counted as standing."""
+    failures = 0
+    absent = "planted-absent/never-written.md"
+    said = refusal("add", "-N", "--", absent)
+    if not re.fullmatch(rf"git add -N -- {re.escape(absent)} exited [1-9][0-9]*: \S.*", said) or said.endswith("git said nothing"):
+        failures += wrong(f"a refused git write came back as {said!r}, not as the call, its exit status and git's words")
+    if refusal("rev-parse", "--git-dir"):
+        failures += wrong("a git call that succeeded came back as a refusal")
+    try:
+        track(absent)
+        failures += wrong("a plant git refused did not stop its proof")
+    except NotPlanted as refused:
+        if not str(refused).startswith(f"git add -N -- {absent} exited "):
+            failures += wrong(f"a refused plant stopped its proof with {str(refused)!r}, not with git's refusal")
+    if PLANTED_IN_GIT:
+        failures += wrong(f"a plant git refused was counted as standing: {still_planted()}")
+    try:
+        fixture_git(ROOT, "rev-parse", "--verify", "--quiet", "refs/heads/planted-absent-branch")
+        failures += wrong("a call git refused in a tree of a proof's own making did not stop its proof")
+    except NotPlanted:
+        pass
+    return failures
+
+
+def prove_kept_refusal() -> int:
+    """A take-back of what this run never made asks git nothing, one no proof asked for is named as such, and one git refuses is kept beside its call."""
+    absent = "planted-absent/never-entered.md"
+    back = ("rm", "--cached", "-q", "--", absent)
+    untrack(absent)
+    failures = wrong("taking back a plant this run never made was kept as a refusal, so git was asked") if PLANTED_IN_GIT else 0
+    PLANTED_IN_GIT[back] = ""
+    try:
+        if still_planted() != [f"git rm --cached -q -- {absent} was never asked"]:
+            failures += wrong(f"a plant no proof took back was named as {still_planted()}")
+        untrack(absent)
+        if not PLANTED_IN_GIT.get(back, "").startswith(f"git rm --cached -q -- {absent} exited "):
+            failures += wrong(f"a take-back git refused was kept as {PLANTED_IN_GIT.get(back)!r}, not beside its call in git's words")
+    finally:
+        PLANTED_IN_GIT.pop(back, None)
+    return failures
+
+
+def prove_plant_round_trip() -> int:
+    """A planted path enters the index and leaves it, seen through the audit's own reading of the tracked tree, and nothing is left counted as standing."""
+    rel = "planted-round-trip.md"
+    target = ROOT / rel
+    target.write_text("# Planted\n", encoding="utf-8")
+    failures = 0
+    try:
+        track(rel)
+        if rel not in tracked_files():
+            failures += wrong("a plant git accepted is not in the tracked tree the audit reads")
+        untrack(rel)
+        if rel in tracked_files() or PLANTED_IN_GIT:
+            failures += wrong("a plant taken back still stands, in the index or in the selftest's own count")
+    finally:
+        untrack(rel)
+        target.unlink(missing_ok=True)
+    return failures
+
+
+# What the selftest's last lines must be for each count of broken rules, of proofs git kept from running,
+# and of plants git still holds.
+CLOSINGS: tuple[tuple[tuple[int, int, list[str]], list[str]], ...] = (
+    ((0, 0, []), ["every rule fires"]),
+    ((2, 0, []), ["2 rule(s) do not work"]),
+    ((0, 1, []), ["1 proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken"]),
+    ((0, 0, ["planted words"]), ["STILL PLANTED: planted words", "1 plant(s) git still holds, each named above by the call that takes it back"]),
+    (
+        (2, 1, ["planted words"]),
+        [
+            "STILL PLANTED: planted words",
+            "2 rule(s) do not work",
+            "1 proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken",
+            "1 plant(s) git still holds, each named above by the call that takes it back",
+        ],
+    ),
+)
+
+
+def prove_proof_count() -> int:
+    """A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, and the last lines say every rule fires only when nothing is broken, unproven or still planted."""
+
+    def refused_proof() -> int:
+        raise NotPlanted("git add -N -- planted.md exited 128: planted words")
+
+    said = io.StringIO()
+    with redirect_stdout(said):
+        counts = run_proofs((refused_proof, lambda: 2, lambda: 0))
+    printed = said.getvalue()
+    failures = 0
+    if counts != (2, 1):
+        failures += wrong(f"a refused proof beside two broken rules was counted as {counts}")
+    if printed != "NOT PROVEN: refused_proof could not plant what it judges, git add -N -- planted.md exited 128: planted words\n":
+        failures += wrong(f"a refused proof was reported as {printed!r}")
+    for (broken, unproven, planted), wanted in CLOSINGS:
+        if closing(broken, unproven, planted) != wanted:
+            failures += wrong(f"{broken} broken, {unproven} unproven and {len(planted)} still planted closed as {closing(broken, unproven, planted)}")
+    return failures + prove_exit_status()
+
+
+def closed(failures: int, unproven: int) -> tuple[int, str]:
+    """The exit status and the last lines the selftest gives for these counts, the lines kept off the terminal."""
+    said = io.StringIO()
+    with redirect_stdout(said):
+        status = close(failures, unproven)
+    return status, said.getvalue()
+
+
+def prove_exit_status() -> int:
+    """The selftest exits clean only when every rule fires, and fails on a broken rule, on a proof git kept from running, and on a plant git still holds, which it names."""
+    failures = 0
+    if closed(0, 0) != (0, "every rule fires\n"):
+        failures += wrong(f"nothing broken, unproven or still planted closed as {closed(0, 0)}")
+    for counts in ((1, 0), (0, 1)):
+        if closed(*counts)[0] != 1:
+            failures += wrong(f"{counts[0]} broken and {counts[1]} unproven closed with a clean exit")
+    back = ("rm", "--cached", "-q", "--", "planted-absent/still-planted.md")
+    PLANTED_IN_GIT[back] = "planted words"
+    try:
+        status, last = closed(0, 0)
+    finally:
+        del PLANTED_IN_GIT[back]
+    if status != 1 or not last.startswith("STILL PLANTED: planted words\n"):
+        failures += wrong(f"a plant git still holds closed as {(status, last)}")
+    return failures
 
 
 def prove_no_remote_report() -> int:
@@ -3086,13 +3338,49 @@ def prove_unrun_report() -> int:
         state.write_bytes(original)
 
 
+ALL_FIRE = "every rule fires"
+
+
+def run_proofs(proofs: tuple[Callable[[], int], ...]) -> tuple[int, int]:
+    """The rules that did not fire and the proofs git kept from running, each of those named with git's refusal and never counted as a broken rule."""
+    failures = unproven = 0
+    for proof in proofs:
+        try:
+            failures += proof()
+        except NotPlanted as refused:
+            unproven += 1
+            print(f"NOT PROVEN: {proof.__name__} could not plant what it judges, {refused}")
+    return failures, unproven
+
+
+def closing(failures: int, unproven: int, planted: list[str]) -> list[str]:
+    """The selftest's last lines, which say every rule fires only when each rule fired, each proof ran and nothing a proof planted in git still stands."""
+    lines = [f"STILL PLANTED: {said}" for said in planted]
+    if failures:
+        lines.append(f"{failures} rule(s) do not work")
+    if unproven:
+        lines.append(f"{unproven} proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken")
+    if planted:
+        lines.append(f"{len(planted)} plant(s) git still holds, each named above by the call that takes it back")
+    return lines or [ALL_FIRE]
+
+
+def close(failures: int, unproven: int) -> int:
+    """Print the selftest's last lines, with every plant git still holds, and give the exit status, zero only when every rule fires."""
+    lines = closing(failures, unproven, still_planted())
+    print("\n".join(lines))
+    return int(lines != [ALL_FIRE])
+
+
 def selftest() -> int:
     """Prove each rule fires against a planted defect, then leave no trace.
 
     A plant builds what it needs and removes what it built, so the proof holds in a project
     built from this template as well as in the template; a rule that can only be planted with
     history, or that the tooling cannot be made to miss, is named as skipped rather than
-    counted as proven.
+    counted as proven. A proof git keeps from planting is named as not proven, in git's own
+    words, and never counted as a broken rule, and a plant git would not take back is named as
+    still planted; either one fails the command.
     """
     baseline, _, _ = run()
     if baseline:
@@ -3101,6 +3389,10 @@ def selftest() -> int:
             print(f"  {p}")
         return 1
     proofs = (
+        prove_refusal_words,
+        prove_kept_refusal,
+        prove_plant_round_trip,
+        prove_proof_count,
         prove_file_plants,
         prove_append_plants,
         prove_invariant_plants,
@@ -3127,6 +3419,7 @@ def selftest() -> int:
         prove_spelling_plant,
         prove_untracked_spelling,
         prove_spelling_reach,
+        prove_refused_index,
         prove_ignored_term,
         prove_immutability,
         prove_bullet_edit,
@@ -3141,12 +3434,11 @@ def selftest() -> int:
         prove_hidden_directory,
         prove_ignore_plant,
         prove_stale_branch,
+        prove_refused_branch,
         prove_no_remote_report,
         prove_unrun_report,
     )
-    failures = sum(proof() for proof in proofs)
-    print("every rule fires" if not failures else f"{failures} rule(s) do not work")
-    return 1 if failures else 0
+    return close(*run_proofs(proofs))
 
 
 def main() -> int:

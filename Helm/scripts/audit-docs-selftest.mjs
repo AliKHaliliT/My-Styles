@@ -7,8 +7,10 @@
  * removes what it built, a tracked plant enters the index by intent-to-add and leaves it again,
  * and a borrowed living file comes back byte for byte, so the proof holds in a project built
  * from this template as well as in the template. A rule that only history can plant is named
- * as skipped rather than counted as proven. The unplanted tree is checked first, because a
- * plant proves nothing in a tree that already fails.
+ * as skipped rather than counted as proven. A proof git keeps from planting is named as not
+ * proven, in git's own words, and never counted as a broken rule, and a plant git would not take
+ * back is named as still planted; either one fails the command. The unplanted tree is checked
+ * first, because a plant proves nothing in a tree that already fails.
  */
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -40,16 +42,64 @@ function fixtureEnv(extra = {}) {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))), ...extra };
 }
 
-/** One git call in a tree of a proof's own making, which must succeed. */
+/** A git write a proof stands on was refused, so the proof has judged nothing; the message is the call, git's exit status and git's own words. */
+class NotPlanted extends Error {}
+
+// The git writes of the proofs that still stand, an index entry or a branch, each under the call that takes it
+// back and beside what git said when a proof tried and was refused, empty until then. The proofs end with none.
+const plantedInGit = new Map();
+
+/** One git write, never read as an answer, which comes back as nothing when git did it and otherwise as the call, its exit status and what git said. */
+function refusal(args, options = {}) {
+  const done = spawnSync("git", args, { cwd: ROOT, encoding: "utf-8", ...options });
+  if (done.status === 0) return "";
+  const said = `${done.stderr ?? ""}`.split(/\s+/).filter(Boolean).join(" ") || done.error?.message || "git said nothing";
+  return `git ${args.join(" ")} exited ${done.status ?? "without a status"}: ${said}`;
+}
+
+/** Make one git write a proof stands on and keep the call that takes it back; a refusal stops the proof, because a plant git never held shows a rule neither working nor broken. */
+function plantGit(made, back) {
+  const said = refusal(made);
+  if (said) throw new NotPlanted(said);
+  plantedInGit.set(back.join(" "), "");
+}
+
+/** Take back one git write this run made and leave alone one it never made; a refusal is kept beside the call and named when the proofs end, so the rest of a cleanup still runs. */
+function unplantGit(back) {
+  const call = back.join(" ");
+  if (!plantedInGit.has(call)) return;
+  const said = refusal(back);
+  if (said) plantedInGit.set(call, said);
+  else plantedInGit.delete(call);
+}
+
+/** Enter planted paths in the index by intent-to-add, so the checks that read the tracked tree see them. */
+function track(...rels) {
+  plantGit(["add", "-N", "--", ...rels], ["rm", "--cached", "-q", "--", ...rels]);
+}
+
+/** Take planted paths out of the index again, where this run entered them. */
+function untrack(...rels) {
+  unplantGit(["rm", "--cached", "-q", "--", ...rels]);
+}
+
+/** Each git write of the proofs that still stands, as what git said in refusing its take-back, or as the take-back no proof asked for. */
+function stillPlanted() {
+  return [...plantedInGit].map(([call, said]) => said || `git ${call} was never asked`);
+}
+
+/** One git call in a tree of a proof's own making; a refusal stops the proof in git's own words. */
 function fixtureGit(tree, ...args) {
-  execFileSync("git", args, { cwd: tree, env: fixtureEnv(), stdio: "ignore" });
+  const said = refusal(args, { cwd: tree, env: fixtureEnv() });
+  if (said) throw new NotPlanted(said);
 }
 
 /** Everything in a tree of a proof's own making committed, the commit dated at noon of the day given, by the clock the audit reads. */
 function fixtureCommit(tree, day) {
   fixtureGit(tree, "add", "-A");
   const dated = { GIT_AUTHOR_DATE: `${day}T12:00:00`, GIT_COMMITTER_DATE: `${day}T12:00:00` };
-  execFileSync("git", ["-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture"], { cwd: tree, env: fixtureEnv(dated), stdio: "ignore" });
+  const said = refusal(["-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture"], { cwd: tree, env: fixtureEnv(dated) });
+  if (said) throw new NotPlanted(said);
 }
 
 /** The audit's findings and advice on the tree as it stands, one per line, the verdict lines excluded. */
@@ -96,16 +146,16 @@ function unplant(rel) {
 
 /** Run one group of plants against the audit and check each expected finding. */
 function proveGroup(label, plants, expected, tracked = false) {
-  for (const [rel, content] of plants) {
-    plant(rel, content);
-    if (tracked) git("add", "-N", "--", rel);
-  }
   try {
+    for (const [rel, content] of plants) {
+      plant(rel, content);
+      if (tracked) track(rel);
+    }
     const problems = audit();
     for (const needle of expected) expect(problems, needle, label);
   } finally {
     for (const [rel] of plants) {
-      if (tracked) git("rm", "--cached", "-q", "--", rel);
+      if (tracked) untrack(rel);
       unplant(rel);
     }
   }
@@ -214,12 +264,12 @@ function proveTrackedPlants() {
 function proveOwnedCitationLine() {
   const rel = "docs/PLANTED-OWNED.md";
   plant(rel, "# Planted\n\nThe wire form is \"decision 0001\", the style's decision 0001, Planted.\n");
-  git("add", "-N", "--", rel);
   try {
+    track(rel);
     const noise = audit().filter((line) => line.includes(rel) && line.includes("by bare number"));
     if (noise.length > 0) wrong(`an owned citation on the same line was reported as bare: ${noise.join("; ")}`);
   } finally {
-    git("rm", "--cached", "-q", "--", rel);
+    untrack(rel);
     unplant(rel);
   }
 }
@@ -231,12 +281,12 @@ function proveDeclaredDashes() {
   const rel = "docs/PLANTED-DECLARED.md";
   writeFileSync(attributes, Buffer.concat([original ?? Buffer.alloc(0), Buffer.from(`\n${rel} linguist-generated\n`)]));
   plant(rel, "\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\n");
-  git("add", "-N", "--", rel);
   try {
+    track(rel);
     const noise = audit().filter((line) => line.includes(rel) && (line.includes("carries") || line.includes("inflated vocabulary")));
     if (noise.length > 0) wrong(`a declared file over the budget was counted or advised: ${noise.join("; ")}`);
   } finally {
-    git("rm", "--cached", "-q", "--", rel);
+    untrack(rel);
     unplant(rel);
     if (original === null) unlinkSync(attributes);
     else writeFileSync(attributes, original);
@@ -258,15 +308,15 @@ const NESTED_PARTS = {
 /** The audit's lines that name the plant, with the named parts planted and tracked for one run. */
 function plantedNest(parts) {
   const plants = parts.map((part) => NESTED_PARTS[part]);
-  for (const [rel, content] of plants) {
-    plant(rel, content);
-    git("add", "-N", "--", rel);
-  }
   try {
+    for (const [rel, content] of plants) {
+      plant(rel, content);
+      track(rel);
+    }
     return audit().filter((line) => line.includes(NESTED_PLANT));
   } finally {
     for (const [rel] of plants) {
-      git("rm", "--cached", "-q", "--", rel);
+      untrack(rel);
       unplant(rel);
     }
   }
@@ -294,13 +344,13 @@ function proveOverlayGuide() {
     return;
   }
   plant(rel, "# A public guide\n\n\u2014 \u2014 \u2014\n");
-  git("add", "-N", "--", rel);
   try {
+    track(rel);
     const lines = audit();
     expect(lines, `${rel} carries 3 em dashes`, "a guide in the overlay folder");
     if (lines.some((line) => line.includes("carries a guide of its own"))) wrong("the overlay folder was read as a project kept inside this one");
   } finally {
-    git("rm", "--cached", "-q", "--", rel);
+    untrack(rel);
     unplant(rel);
   }
 }
@@ -729,9 +779,9 @@ function proveSpellingReach() {
     return;
   }
   const planted = [...SPELLING_REACH.map(([rel]) => rel), SPELLING_TURNED];
-  for (const rel of planted) plant(rel, "The reciever waits here.\n"); // codespell:ignore reciever
-  git("add", "-N", "--", ...planted);
   try {
+    for (const rel of planted) plant(rel, "The reciever waits here.\n"); // codespell:ignore reciever
+    track(...planted);
     // The path git tracks as a file becomes a folder on disk, which the tool would walk if it were handed it.
     unlinkSync(join(ROOT, SPELLING_TURNED));
     plant(`${SPELLING_TURNED}/notes.md`, "The reciever waits here.\n"); // codespell:ignore reciever
@@ -742,7 +792,7 @@ function proveSpellingReach() {
     }
     if (advice.some((line) => line.includes(SPELLING_TURNED))) wrong(`the spelling pass walked ${SPELLING_TURNED}, a tracked path that is a folder on disk`);
   } finally {
-    git("rm", "--cached", "-q", "--", ...planted);
+    untrack(...planted);
     rmSync(join(ROOT, "planted-reach"), { recursive: true, force: true });
     unplant("zz-planted-reach.md");
   }
@@ -1084,19 +1134,231 @@ function proveIgnoredTerm() {
   }
 }
 
+// The branch the stale-branch proof plants at main's tip, and the call that takes it back.
+const STALE_BRANCH = "planted-stale-branch";
+const STALE_BRANCH_BACK = ["branch", "-D", STALE_BRANCH];
+
 /** A local branch already merged into main is reported, and the branch is removed again. */
 function proveStaleBranch() {
   if (git("rev-parse", "--verify", "--quiet", "refs/heads/main").trim() === "") {
     console.log("stale branch plant skipped: no local branch named main");
     return;
   }
-  const name = "planted-stale-branch";
-  git("branch", name, "main");
   try {
-    expect(audit(), `branch ${name} is already merged into main`, "the stale branch plant");
+    plantGit(["branch", STALE_BRANCH, "main"], STALE_BRANCH_BACK);
+    expect(audit(), `branch ${STALE_BRANCH} is already merged into main`, "the stale branch plant");
   } finally {
-    git("branch", "-D", name);
+    unplantGit(STALE_BRANCH_BACK);
   }
+}
+
+/** Where the planted branch's name is taken, the stale-branch proof stops in git's words and leaves standing the branch it did not make. */
+function proveRefusedBranch() {
+  if (git("rev-parse", "--verify", "--quiet", "refs/heads/main").trim() === "") {
+    console.log("refused branch plant skipped: no local branch named main");
+    return;
+  }
+  const said = refusal(["branch", STALE_BRANCH, "main"]);
+  if (said) throw new NotPlanted(said);
+  try {
+    if (!stopsOrSkips(proveStaleBranch)) wrong("the stale-branch proof judged a branch it could not make");
+  } finally {
+    if (refusal(["rev-parse", "--verify", "--quiet", `refs/heads/${STALE_BRANCH}`])) {
+      wrong("the stale-branch proof removed a branch it did not make");
+    } else {
+      plantedInGit.set(STALE_BRANCH_BACK.join(" "), "");
+      unplantGit(STALE_BRANCH_BACK);
+    }
+  }
+}
+
+/** One call run with its lines kept off the terminal and its broken rules kept out of the count: what it printed, how many rules it called broken, and the refusal that stopped it, if one did. */
+function captured(call) {
+  const lines = [];
+  const log = console.log;
+  const counted = failures;
+  let refused = null;
+  console.log = (line) => lines.push(String(line));
+  try {
+    call();
+  } catch (error) {
+    if (!(error instanceof NotPlanted)) throw error;
+    refused = error;
+  } finally {
+    console.log = log;
+  }
+  const broken = failures - counted;
+  failures = counted;
+  return { lines, broken, refused };
+}
+
+/** Whether a proof stopped on a refused plant or skipped by a reason it printed. */
+function stopsOrSkips(proof) {
+  const { lines, refused } = captured(proof);
+  return refused !== null || lines.some((line) => line.includes("skipped"));
+}
+
+/** What git sees changed or untracked in this project's tree, which a proof stopped by a refusal must leave as it found it. */
+function treeState() {
+  return git("status", "--porcelain", "--untracked-files=all", "--", ".");
+}
+
+/** With the index where git cannot write it, each proof that plants there stops in git's words or skips by its own, none judges a plant git never held, and no planted file stays. */
+function proveRefusedIndex() {
+  const before = treeState();
+  const held = process.env.GIT_INDEX_FILE;
+  const scratch = mkdtempSync(join(tmpdir(), "planted-index-"));
+  process.env.GIT_INDEX_FILE = join(scratch, "absent", "index");
+  try {
+    for (const proof of [proveTrackedPlants, proveOwnedCitationLine, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveOverlayGuide, proveSpellingReach]) {
+      if (!stopsOrSkips(proof)) wrong(`${proof.name} judged a plant the index never held`);
+    }
+  } finally {
+    if (held === undefined) delete process.env.GIT_INDEX_FILE;
+    else process.env.GIT_INDEX_FILE = held;
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  if (plantedInGit.size > 0 || treeState() !== before) wrong("a proof stopped by a refused plant left a file in the tree or a plant in the selftest's own count");
+}
+
+/** A git write git refuses comes back as the call, its exit status and git's own words, one git does comes back as nothing, and a refused plant stops its proof and is not counted as standing. */
+function proveRefusalWords() {
+  const absent = "planted-absent/never-written.md";
+  const said = refusal(["add", "-N", "--", absent]);
+  if (!/^git add -N -- planted-absent\/never-written\.md exited [1-9][0-9]*: \S/.test(said) || said.endsWith("git said nothing")) wrong(`a refused git write came back as ${JSON.stringify(said)}, not as the call, its exit status and git's words`);
+  if (refusal(["rev-parse", "--git-dir"])) wrong("a git call that succeeded came back as a refusal");
+  const { refused } = captured(() => track(absent));
+  if (refused === null) wrong("a plant git refused did not stop its proof");
+  else if (!refused.message.startsWith(`git add -N -- ${absent} exited `)) wrong(`a refused plant stopped its proof with ${JSON.stringify(refused.message)}, not with git's refusal`);
+  if (plantedInGit.size > 0) wrong(`a plant git refused was counted as standing: ${stillPlanted().join("; ")}`);
+  if (captured(() => fixtureGit(ROOT, "rev-parse", "--verify", "--quiet", "refs/heads/planted-absent-branch")).refused === null) wrong("a call git refused in a tree of a proof's own making did not stop its proof");
+}
+
+/** A take-back of what this run never made asks git nothing, one no proof asked for is named as such, and one git refuses is kept beside its call. */
+function proveKeptRefusal() {
+  const absent = "planted-absent/never-entered.md";
+  const call = `rm --cached -q -- ${absent}`;
+  untrack(absent);
+  if (plantedInGit.size > 0) wrong("taking back a plant this run never made was kept as a refusal, so git was asked");
+  plantedInGit.set(call, "");
+  try {
+    if (stillPlanted().join("\n") !== `git ${call} was never asked`) wrong(`a plant no proof took back was named as ${JSON.stringify(stillPlanted())}`);
+    untrack(absent);
+    if (!(plantedInGit.get(call) ?? "").startsWith(`git ${call} exited `)) wrong(`a take-back git refused was kept as ${JSON.stringify(plantedInGit.get(call))}, not beside its call in git's words`);
+  } finally {
+    plantedInGit.delete(call);
+  }
+}
+
+/** A planted path enters the index and leaves it, seen through git's own list of the tracked tree, and nothing is left counted as standing. */
+function provePlantRoundTrip() {
+  const rel = "planted-round-trip.md";
+  const listed = () => git("ls-files", "--", rel).trim() !== "";
+  plant(rel, "# Planted\n");
+  try {
+    track(rel);
+    if (!listed()) wrong("a plant git accepted is not in the tracked tree the audit reads");
+    untrack(rel);
+    if (listed() || plantedInGit.size > 0) wrong("a plant taken back still stands, in the index or in the selftest's own count");
+  } finally {
+    untrack(rel);
+    unplant(rel);
+  }
+}
+
+const ALL_FIRE = "every rule fires";
+
+/** Run each proof, and name each one git kept from planting with git's refusal, counted apart and never as a broken rule. */
+function runProofs(proofs) {
+  let unproven = 0;
+  for (const proof of proofs) {
+    try {
+      proof();
+    } catch (error) {
+      if (!(error instanceof NotPlanted)) throw error;
+      unproven += 1;
+      console.log(`NOT PROVEN: ${proof.name} could not plant what it judges, ${error.message}`);
+    }
+  }
+  return unproven;
+}
+
+/** The selftest's last lines, which say every rule fires only when each rule fired, each proof ran and nothing a proof planted in git still stands. */
+function closing(broken, unproven, planted) {
+  const lines = planted.map((said) => `STILL PLANTED: ${said}`);
+  if (broken > 0) lines.push(`${broken} rule(s) do not work`);
+  if (unproven > 0) lines.push(`${unproven} proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken`);
+  if (planted.length > 0) lines.push(`${planted.length} plant(s) git still holds, each named above by the call that takes it back`);
+  return lines.length > 0 ? lines : [ALL_FIRE];
+}
+
+/** Print the selftest's last lines, with every plant git still holds, and give the exit status, zero only when every rule fires. */
+function close(broken, unproven) {
+  const last = closing(broken, unproven, stillPlanted()).join("\n");
+  console.log(last);
+  return last === ALL_FIRE ? 0 : 1;
+}
+
+// What the selftest's last lines must be for each count of broken rules, of proofs git kept from running,
+// and of plants git still holds.
+const CLOSINGS = [
+  [[0, 0, []], ["every rule fires"]],
+  [[2, 0, []], ["2 rule(s) do not work"]],
+  [[0, 1, []], ["1 proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken"]],
+  [[0, 0, ["planted words"]], ["STILL PLANTED: planted words", "1 plant(s) git still holds, each named above by the call that takes it back"]],
+  [
+    [2, 1, ["planted words"]],
+    [
+      "STILL PLANTED: planted words",
+      "2 rule(s) do not work",
+      "1 proof(s) could not plant what they judge, since git refused the write, so their rules are neither proven nor broken",
+      "1 plant(s) git still holds, each named above by the call that takes it back",
+    ],
+  ],
+];
+
+/** A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, and the last lines say every rule fires only when nothing is broken, unproven or still planted. */
+function proveProofCount() {
+  let unproven = 0;
+  const refusedProof = () => {
+    throw new NotPlanted("git add -N -- planted.md exited 128: planted words");
+  };
+  const { lines, broken } = captured(() => {
+    unproven = runProofs([refusedProof, () => wrong("planted"), () => {}]);
+  });
+  if (unproven !== 1 || broken !== 1) wrong(`a refused proof beside one broken rule was counted as ${unproven} unproven and ${broken} broken`);
+  const wanted = ["NOT PROVEN: refusedProof could not plant what it judges, git add -N -- planted.md exited 128: planted words", "WRONG: planted"];
+  if (lines.join("\n") !== wanted.join("\n")) wrong(`a refused proof was reported as ${JSON.stringify(lines)}`);
+  for (const [[rules, proofs, planted], last] of CLOSINGS) {
+    if (closing(rules, proofs, planted).join("\n") !== last.join("\n")) wrong(`${rules} broken, ${proofs} unproven and ${planted.length} still planted closed as ${JSON.stringify(closing(rules, proofs, planted))}`);
+  }
+  proveExitStatus();
+}
+
+/** The exit status and the last lines the selftest gives for these counts, the lines kept off the terminal. */
+function closed(broken, unproven) {
+  let status = 0;
+  const { lines } = captured(() => {
+    status = close(broken, unproven);
+  });
+  return [status, lines.join("\n")];
+}
+
+/** The selftest exits clean only when every rule fires, and fails on a broken rule, on a proof git kept from running, and on a plant git still holds, which it names. */
+function proveExitStatus() {
+  if (closed(0, 0).join("|") !== "0|every rule fires") wrong(`nothing broken, unproven or still planted closed as ${JSON.stringify(closed(0, 0))}`);
+  for (const [rules, proofs] of [[1, 0], [0, 1]]) {
+    if (closed(rules, proofs)[0] !== 1) wrong(`${rules} broken and ${proofs} unproven closed with a clean exit`);
+  }
+  const call = "rm --cached -q -- planted-absent/still-planted.md";
+  plantedInGit.set(call, "planted words");
+  let last;
+  try {
+    last = closed(0, 0);
+  } finally {
+    plantedInGit.delete(call);
+  }
+  if (last[0] !== 1 || !last[1].startsWith("STILL PLANTED: planted words\n")) wrong(`a plant git still holds closed as ${JSON.stringify(last)}`);
 }
 
 /** A repository naming no remote reports the workflow as not run; the rehearsal's child is where this fires. */
@@ -1136,8 +1398,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-for (const proof of [proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine]) {
-  proof();
-}
-console.log(failures === 0 ? "every rule fires" : `${failures} rule(s) do not work`);
-process.exit(failures === 0 ? 0 : 1);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+process.exit(close(failures, unproven));
