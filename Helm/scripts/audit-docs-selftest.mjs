@@ -585,9 +585,16 @@ function withUpstreamRow(prove) {
 
 function proveUpstreamPlants() {
   const entry = `### ${TODAY} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n`;
+  const elsewhere = entry.replace("Pin: 0123456789ab", "Pin: ba9876543210");
+  const ticked = UPSTREAM_HEAD.replace("at 0123456789ab.", "at `0123456789ab`.");
+  const atHost = UPSTREAM_HEAD.replace("at 0123456789ab.", "at the host's own commit.");
   withUpstreamRow(() => {
     proveReplaced("a legal UPSTREAM.md", "docs/UPSTREAM.md", `${UPSTREAM_HEAD}Nothing open.\n`, [], true);
     proveReplaced("a legal UPSTREAM.md entry", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry + UPSTREAM_PARTS, [], true);
+    proveReplaced("an entry pinned by a shorter abbreviation of its file's commit", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456") + UPSTREAM_PARTS, [], true);
+    proveReplaced("an entry pinned by a longer abbreviation of its file's commit", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456789abcdef") + UPSTREAM_PARTS, [], true);
+    proveReplaced("an entry under an aligned line that quotes its commit", "docs/UPSTREAM.md", ticked + entry + UPSTREAM_PARTS, [], true);
+    proveReplaced("an entry of an arrow aligned at its host's own commit", "docs/UPSTREAM.md", atHost + entry + UPSTREAM_PARTS, [], true);
     proveReplaced("an entry that quotes packages with their versions", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry + UPSTREAM_PARTS.replace("**What it is.** x.", "**What it is.** x, as esbuild@0.28.1 and @tanstack/react-query@5.105.3 in the manifest show."), [], true);
     proveReplaced("an entry that quotes a version whose last label is one letter", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry + UPSTREAM_PARTS.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.b in the lock shows."), [], true);
     proveReplaced("an entry that quotes a version whose last label runs into digits", "docs/UPSTREAM.md", UPSTREAM_HEAD + entry + UPSTREAM_PARTS.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.beta2 in the lock shows."), [], true);
@@ -600,6 +607,9 @@ function proveUpstreamPlants() {
     [`${UPSTREAM_HEAD}Nothing open.\n\n${entry}${UPSTREAM_PARTS}`, "beside open entries"],
     [`${UPSTREAM_HEAD}### ${TODAY} Planted entry\n\nPin: 0123456789ab\n\n${UPSTREAM_PARTS}`, "no Kind line"],
     [`${UPSTREAM_HEAD}### ${TODAY} Planted entry\n\nKind: defect\n\n${UPSTREAM_PARTS}`, "no Pin line"],
+    [UPSTREAM_HEAD + elsewhere + UPSTREAM_PARTS, "pinned at ba9876543210 while the file is aligned at 0123456789ab"],
+    [UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456f") + UPSTREAM_PARTS, "pinned at 0123456f while the file is aligned at 0123456789ab"],
+    [ticked + elsewhere + UPSTREAM_PARTS, "pinned at ba9876543210 while the file is aligned at 0123456789ab"],
     [`${UPSTREAM_HEAD}${entry}**What it is.** x.\n\n**Why it is believed better.** x.\n`, "part **How the work surfaced it** missing"],
     [`${UPSTREAM_HEAD}${entry}**What it is.** x.\n\n**How the work surfaced it.** x.\n\n**Records checked.** None.\n`, "neither Why it is believed better"],
     [`${UPSTREAM_HEAD}### 2026-01-01 Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n${UPSTREAM_PARTS}`, `past the ${HORIZON_DAYS}-day horizon`],

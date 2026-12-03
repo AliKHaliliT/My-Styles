@@ -78,10 +78,10 @@ const NUMBERED_RECORD_FOLDERS = ["decisions", "inherited"];
 // heading with a kind, a pin, and four labeled parts, expiring on the same horizon as STATE.
 const UPSTREAM_ENTRY = /^### (\d{4}-\d{2}-\d{2}) (.+)$/gm;
 const UPSTREAM_KIND = /^Kind: (improvement|defect)$/m;
-const UPSTREAM_PIN = /^Pin: [0-9a-f]{7,40}$/m;
+const UPSTREAM_PIN = /^Pin: ([0-9a-f]{7,40})$/m;
 const UPSTREAM_PARTS = ["**What it is", "**How the work surfaced it", "**Records checked"];
 const UPSTREAM_WHY = ["**Why it is believed better", "**What was worked around"];
-const UPSTREAM_ALIGNED = /^Aligned to .+ at (`?[0-9a-f]{7,40}`?|the host's own commit)\.?$/m;
+const UPSTREAM_ALIGNED = /^Aligned to .+ at (?:`?(?<pin>[0-9a-f]{7,40})`?|the host's own commit)\.?$/m;
 // The leaks a tool can decide in an entry written to leave the repository: a URL, a web host, an email,
 // a drive path and an absolute path under the usual roots. A name is review's. An email's host ends in a
 // label of letters, as every top-level domain does, so a package written with its version, a name joined
@@ -593,6 +593,16 @@ if (existsSync(docsDir)) {
   }
 }
 
+// The commit an upstream file is aligned to, empty where its line names none, as an arrow aligned at its host's own commit does.
+function alignedPin(text) {
+  return UPSTREAM_ALIGNED.exec(text)?.groups?.pin ?? "";
+}
+
+// Whether two abbreviations can name one commit, the shorter being the start of the longer, as an empty one is of any.
+function sameCommit(one, other) {
+  return one.startsWith(other) || other.startsWith(one);
+}
+
 // The upstream file's schema and horizon, where a project carries one.
 function checkUpstream() {
   const path = join(ROOT, "docs", "UPSTREAM.md");
@@ -613,12 +623,21 @@ function checkUpstream() {
   if (entries.length > 0 && body.includes("Nothing open.")) {
     problems.push("docs/UPSTREAM.md: says Nothing open. beside open entries");
   }
+  const filePin = alignedPin(text);
   entries.forEach((entry, index) => {
     const end = index + 1 < entries.length ? entries[index + 1].index : body.length;
     const chunk = body.slice(entry.index + entry[0].length, end);
     const label = `docs/UPSTREAM.md: entry ${entry[1]} ${entry[2].slice(0, 40)}`;
     if (!UPSTREAM_KIND.test(chunk)) problems.push(`${label}: no Kind line reading improvement or defect`);
-    if (!UPSTREAM_PIN.test(chunk)) problems.push(`${label}: no Pin line naming the template commit`);
+    const pinned = UPSTREAM_PIN.exec(chunk);
+    if (!pinned) {
+      problems.push(`${label}: no Pin line naming the template commit`);
+    } else if (!sameCommit(pinned[1], filePin)) {
+      problems.push(
+        `${label}: pinned at ${pinned[1]} while the file is aligned at ${filePin}; delete the entry if the template now carries ` +
+          `or refuses it, or re-verify it against ${filePin} and set its Pin line to that commit`,
+      );
+    }
     for (const part of UPSTREAM_PARTS) {
       if (!chunk.includes(part)) problems.push(`${label}: part ${part}** missing`);
     }

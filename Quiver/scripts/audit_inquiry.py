@@ -128,10 +128,10 @@ ARRIVAL_SCOPES = {"depth": DEPTH_SCOPE, "flow": FLOW_SCOPE, "provenance": PROVEN
 # heading with a kind, a pin, and four labeled parts, expiring on the same horizon as STATE.
 UPSTREAM_ENTRY = re.compile(r"^### (\d{4}-\d{2}-\d{2}) (.+)$", re.MULTILINE)
 UPSTREAM_KIND = re.compile(r"^Kind: (improvement|defect)$", re.MULTILINE)
-UPSTREAM_PIN = re.compile(r"^Pin: [0-9a-f]{7,40}$", re.MULTILINE)
+UPSTREAM_PIN = re.compile(r"^Pin: ([0-9a-f]{7,40})$", re.MULTILINE)
 UPSTREAM_PARTS = ("**What it is", "**How the work surfaced it", "**Records checked")
 UPSTREAM_WHY = ("**Why it is believed better", "**What was worked around")
-UPSTREAM_ALIGNED = re.compile(r"^Aligned to .+ at (`?[0-9a-f]{7,40}`?|the host's own commit)\.?$", re.MULTILINE)
+UPSTREAM_ALIGNED = re.compile(r"^Aligned to .+ at (?:`?(?P<pin>[0-9a-f]{7,40})`?|the host's own commit)\.?$", re.MULTILINE)
 # The leaks a tool can decide in an entry written to leave the repository: a URL, a web host, an email,
 # a drive path and an absolute path under the usual roots. A name is review's. An email's host ends in a
 # label of letters, as every top-level domain does, so a package written with its version, a name joined
@@ -1280,18 +1280,36 @@ def check_upstream(problems: list[str], root: Path) -> None:
     if entries and "Nothing open." in body:
         problems.append("docs/UPSTREAM.md: says Nothing open. beside open entries")
     today = datetime.now(UTC).date()
+    file_pin = aligned_pin(text)
     for index, entry in enumerate(entries):
         end = entries[index + 1].start() if index + 1 < len(entries) else len(body)
-        check_upstream_entry(problems, entry, body[entry.end():end], today)
+        check_upstream_entry(problems, entry, body[entry.end():end], today, file_pin)
 
 
-def check_upstream_entry(problems: list[str], entry: re.Match[str], chunk: str, today: date) -> None:
-    """One upstream entry carries its kind, its pin, its four parts, a date within the horizon, and no address a tool can see."""
+def aligned_pin(text: str) -> str:
+    """The commit an upstream file is aligned to, empty where its line names none, as an arrow aligned at its host's own commit does."""
+    found = UPSTREAM_ALIGNED.search(text)
+    return (found.group("pin") or "") if found else ""
+
+
+def same_commit(one: str, other: str) -> bool:
+    """Whether two abbreviations can name one commit, the shorter being the start of the longer, as an empty one is of any."""
+    return one.startswith(other) or other.startswith(one)
+
+
+def check_upstream_entry(problems: list[str], entry: re.Match[str], chunk: str, today: date, file_pin: str) -> None:
+    """One upstream entry carries its kind, the pin its file is aligned to, its four parts, a date within the horizon, and no address a tool can see."""
     label = f"docs/UPSTREAM.md: entry {entry.group(1)} {entry.group(2)[:40]}"
     if not UPSTREAM_KIND.search(chunk):
         problems.append(f"{label}: no Kind line reading improvement or defect")
-    if not UPSTREAM_PIN.search(chunk):
+    pinned = UPSTREAM_PIN.search(chunk)
+    if not pinned:
         problems.append(f"{label}: no Pin line naming the template commit")
+    elif not same_commit(pinned.group(1), file_pin):
+        problems.append(
+            f"{label}: pinned at {pinned.group(1)} while the file is aligned at {file_pin}; delete the entry if the template now carries"
+            f" or refuses it, or re-verify it against {file_pin} and set its Pin line to that commit"
+        )
     for part in UPSTREAM_PARTS:
         if part not in chunk:
             problems.append(f"{label}: part {part}** missing")
@@ -3272,12 +3290,22 @@ def prove_upstream_plants() -> int:
         "**What it is.** x.\n\n**How the work surfaced it.** x.\n\n"
         "**Why it is believed better.** x.\n\n**Records checked.** None.\n"
     )
+    ticked = head_text.replace("at 0123456789ab.", "at `0123456789ab`.")
+    at_host = head_text.replace("at 0123456789ab.", "at the host's own commit.")
     upstream_plants: list[tuple[str, str | None]] = [
         (head_text + "Nothing open.\n", None),
         ("# Upstream\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\nNothing open.\n", "no Aligned line"),
         (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
         (head_text + "### 2026-01-01 Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, "past the 90-day horizon"),
         (head_text + f"### {today_stamp} Planted entry\n\nPin: 0123456789ab\n\n" + parts, "no Kind line"),
+        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\n\n" + parts, "no Pin line"),
+        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: ba9876543210\n\n" + parts, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
+        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456f\n\n" + parts, "pinned at 0123456f while the file is aligned at 0123456789ab"),
+        (ticked + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: ba9876543210\n\n" + parts, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
+        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456\n\n" + parts, None),
+        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789abcdef\n\n" + parts, None),
+        (ticked + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
+        (at_host + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
         (head_text + f"Nothing open.\n\n### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, "beside open entries"),
         (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as https://example.invalid/private shows."), "an address, a URL, an email or an absolute path"),
         (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, in /home/someone/project/app."), "an address, a URL, an email or an absolute path"),
