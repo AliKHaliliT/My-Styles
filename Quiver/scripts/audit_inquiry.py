@@ -1983,6 +1983,39 @@ def advise_shallow_reads(advice: list[str], root: Path) -> None:
                 )
 
 
+# A workflow's comment, from a number sign at the line's start or after a space to the line's end, which names
+# nothing a runner reads, and the words of the finding for a folder no workflow names.
+WORKFLOW_COMMENT = re.compile(r"(?:^|\s)#.*$")
+UNNAMED = "no workflow at the repository's root names this folder by its whole path outside a comment"
+
+
+def workflow_texts(top: Path) -> list[str]:
+    """The text of every workflow in the folder at a repository's top, the one place a hosted runner reads them, in name order."""
+    folder = top / ".github/workflows"
+    if not folder.is_dir():
+        return []
+    return [path.read_text(encoding="utf-8", errors="replace") for path in sorted(folder.iterdir()) if path.suffix in (".yml", ".yaml") and path.is_file()]
+
+
+def names_folder(workflow: str, folder: str) -> bool:
+    """Whether a workflow names a folder outside a comment, as a whole path and never as a piece of a longer name."""
+    named = re.compile(rf"(?<![\w.-]){re.escape(folder)}(?![\w.-])")
+    return any(named.search(WORKFLOW_COMMENT.sub("", line)) for line in workflow.split("\n"))
+
+
+def unnamed_folders(folders: list[str]) -> list[str]:
+    """The folders no workflow at the repository's top names, each a project whose gate then runs nowhere."""
+    top = git("rev-parse", "--show-toplevel").strip()
+    workflows = workflow_texts(Path(top)) if folders and top else []
+    return [folder for folder in folders if not any(names_folder(workflow, folder) for workflow in workflows)]
+
+
+def check_arrow_workflows(problems: list[str]) -> None:
+    """Every arrow the repository tracks is named by a workflow of the repository, since an arrow's own workflow runs nowhere."""
+    arrows = sorted({"/".join(path.split("/")[:2]) for path in tracked_files() if path.startswith("arrows/") and path.count("/") >= 2})
+    problems.extend(f"{arrow}/: {UNNAMED}, so the gate of the project kept in it runs nowhere; add steps to a workflow at the repository's root that run its guide's commands in this folder" for arrow in unnamed_folders(arrows))
+
+
 def check_arrows(problems: list[str], root: Path) -> None:
     """Every arrow has a manifest, every manifest an arrow, and every manifest names its style and the question it serves."""
     arrows = {p.name for p in (root / "arrows").iterdir() if p.is_dir()} if (root / "arrows").exists() else set()
@@ -2301,6 +2334,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     advise_standing(advice, root)
     advise_unchecked_preprints(advice, root)
     check_arrows(problems, root)
+    check_arrow_workflows(problems)
     check_pins(problems, advice, root)
     return problems, advice
 
@@ -3269,6 +3303,59 @@ def prove_invariant_plants() -> int:
     finally:
         ledger.write_bytes(original)
     return failures
+
+
+# The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
+# are the ones at the repository's top and never the project's own. Each folder under its arrows folder is an
+# arrow, a project kept inside that project. The workflows name five of them in the ways a step can and brush
+# past the rest.
+WORKFLOW_NAMED = ("below", "by-cd", "by-key", "quoted", "under-longer")
+WORKFLOW_UNNAMED = ("after-code", "at-start", "dotted", "dotted-before", "hyphened", "in-comment", "in-own-folder", "in-text", "longer", "prefixed", "v1.2", "word")
+
+
+def workflow_plants(prefix: str) -> dict[str, str]:
+    """The proof's files at the repository's top, two workflows and a file beside them that is none, and the project's own workflow, which runs nowhere."""
+    first = (
+        "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+        f"        working-directory: {prefix}by-key\n    steps:\n"
+        f"      - run: cd {prefix}by-cd && make\n"
+        f"      - run: make -C Seat/{prefix}under-longer\n"
+        f"      - run: cat {prefix}below/notes.txt\n"
+        f"      - run: make # {prefix}after-code\n"
+        f"      # {prefix}in-comment has no steps yet\n"
+        f"# {prefix}at-start has none either\n"
+        f"      - run: ls {prefix}longer-name {prefix}dotted.old {prefix}wordy un{prefix}prefixed un-{prefix}hyphened un.{prefix}dotted-before {prefix}v1x2\n"
+    )
+    return {
+        ".github/workflows/ci.yml": first,
+        ".github/workflows/more.yaml": f'on: push\njobs:\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd "{prefix}quoted" && make\n',
+        ".github/workflows/notes.txt": f"{prefix}in-text\n",
+        "seat/.github/workflows/ci.yml": f"on: push\njobs:\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd {prefix}in-own-folder && make\n",
+    }
+
+
+def prove_workflow_names() -> int:
+    """A copy of this audit, kept in a folder of a repository of the proof's own making, names exactly the kept projects no workflow at the repository's top names."""
+    with tempfile.TemporaryDirectory() as scratch:
+        top = Path(scratch)
+        fixture_git(top, "init", "-q")
+        fixture_git(top, "config", "core.autocrlf", "false")
+        plants = workflow_plants("arrows/") | {f"seat/arrows/{name}/README.md": "# Planted\n" for name in (*WORKFLOW_NAMED, *WORKFLOW_UNNAMED)}
+        # A file that stands in the arrows folder itself is no arrow, and no workflow is asked to name it.
+        plants["seat/arrows/notes.md"] = "# No arrow\n"
+        for rel, text in plants.items():
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_bytes(text.encode())
+        (top / "seat" / AUDIT_HOME).parent.mkdir(parents=True, exist_ok=True)
+        (top / "seat" / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        fixture_git(top, "add", "-A")
+        fixture_git(top, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=top / "seat", env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    named = sorted(line.split("/: ", 1)[0].removeprefix("arrows/") for line in done.stdout.splitlines() if UNNAMED in line)
+    if named == sorted(WORKFLOW_UNNAMED):
+        return 0
+    return broken(f"of the projects kept in the proof's repository the audit named {named or done.stderr.strip()[-200:]} as ones no workflow names, where {sorted(WORKFLOW_UNNAMED)} are")
 
 
 def prove_upstream_plants() -> int:
@@ -4738,6 +4825,7 @@ def selftest() -> int:
         prove_declared_dashes,
         prove_inherited_record,
         prove_upstream_plants,
+        prove_workflow_names,
         prove_invariant_plants,
         prove_figure_pair,
         prove_citation_plant,

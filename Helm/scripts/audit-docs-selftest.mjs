@@ -293,6 +293,58 @@ function proveDeclaredDashes() {
   }
 }
 
+// The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
+// are the ones at the repository's top and never the project's own. Each folder beside the audit's own is a
+// project kept inside that project. The workflows name five of them in the ways a step can and brush past the rest.
+const WORKFLOW_NAMED = ["below", "by-cd", "by-key", "quoted", "under-longer"];
+const WORKFLOW_UNNAMED = ["after-code", "at-start", "dotted", "dotted-before", "hyphened", "in-comment", "in-own-folder", "in-text", "longer", "prefixed", "v1.2", "word"];
+const UNNAMED = "no workflow at the repository's root names this folder by its whole path outside a comment";
+
+/** The proof's files at the repository's top, two workflows and a file beside them that is none, and the project's own workflow, which runs nowhere. */
+function workflowPlants() {
+  const first =
+    "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n" +
+    "        working-directory: by-key\n    steps:\n" +
+    "      - run: cd by-cd && make\n" +
+    "      - run: make -C Seat/under-longer\n" +
+    "      - run: cat below/notes.txt\n" +
+    "      - run: make # after-code\n" +
+    "      # in-comment has no steps yet\n" +
+    "# at-start has none either\n" +
+    "      - run: ls longer-name dotted.old wordy unprefixed un-hyphened un.dotted-before v1x2\n";
+  return {
+    ".github/workflows/ci.yml": first,
+    ".github/workflows/more.yaml": 'on: push\njobs:\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd "quoted" && make\n',
+    ".github/workflows/notes.txt": "in-text\n",
+    "seat/.github/workflows/ci.yml": "on: push\njobs:\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd in-own-folder && make\n",
+  };
+}
+
+/** A copy of the audit, kept in a folder of a repository of the proof's own making, names exactly the kept projects no workflow at the repository's top names. */
+function proveWorkflowNames() {
+  const top = mkdtempSync(join(tmpdir(), "planted-workflows-"));
+  try {
+    fixtureGit(top, "init", "-q", ".");
+    fixtureGit(top, "config", "core.autocrlf", "false");
+    const plants = workflowPlants();
+    for (const name of [...WORKFLOW_NAMED, ...WORKFLOW_UNNAMED]) plants[`seat/${name}/AGENTS.md`] = "# Planted\n";
+    plants["seat/scripts/audit-docs.mjs"] = readFileSync(AUDIT);
+    for (const [rel, content] of Object.entries(plants)) {
+      mkdirSync(dirname(join(top, rel)), { recursive: true });
+      writeFileSync(join(top, rel), content);
+    }
+    fixtureCommit(top, daysAgo(0));
+    const done = spawnSync(process.execPath, [join(top, "seat", "scripts", "audit-docs.mjs")], { cwd: join(top, "seat"), encoding: "utf-8", env: fixtureEnv() });
+    const named = `${done.stdout}`.split("\n").filter((line) => line.includes(UNNAMED)).map((line) => line.split("/: ")[0]).sort();
+    const wanted = [...WORKFLOW_UNNAMED].sort();
+    if (JSON.stringify(named) !== JSON.stringify(wanted)) {
+      wrong(`of the projects kept in the proof's repository the audit named ${JSON.stringify(named.length > 0 ? named : `${done.stderr}`.trim().slice(-200))} as ones no workflow names, where ${JSON.stringify(wanted)} are`);
+    }
+  } finally {
+    rmSync(top, { recursive: true, force: true });
+  }
+}
+
 // What the proof plants for a run: a project's guide, an audit of its own, a file carrying every defect the
 // prose checks hold, one to a line after the first, a project of its own keeping, which is its audit's to
 // hold and never this one's, and a file beside the folder whose name opens as the folder's does.
@@ -329,8 +381,10 @@ function proveNestedProject() {
   if (noise.length > 0) wrong(`a project kept inside this one was read past its folder or asked for the audit it carries: ${noise.join("; ")}`);
   expect(lines, `${NESTED_PLANT}/: exists in the tree but has no room`, "the folder of a project kept inside this one");
   expect(lines, `${NESTED_PLANT}.md carries 3 em dashes`, "a file beside a project kept inside this one");
+  expect(lines, `${NESTED_PLANT}/: ${UNNAMED}`, "a project kept inside this one that no workflow names");
   expect(plantedNest(["guide", "notes"]), `${NESTED_PLANT}/: carries a guide of its own and no docs audit`, "a guide with no audit beside it");
   lines = plantedNest(["notes"]);
+  if (lines.some((line) => line.includes(UNNAMED))) wrong("a folder under no guide was asked for a workflow that names it");
   for (const needle of ["notes.md carries 3 em dashes", "notes.md:1: carries U+200B", "notes.md:2: cites record 0001 by bare number", "notes.md:3: inflated vocabulary"]) expect(lines, needle, "a file under no guide");
   if (spawnSync("codespell", ["--version"], { encoding: "utf-8" }).status !== 0) console.log("kept project spelling case skipped: codespell is not on PATH");
   else expect(lines, "reciever ==> receiver", "a file under no guide"); // codespell:ignore reciever
@@ -1408,5 +1462,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));

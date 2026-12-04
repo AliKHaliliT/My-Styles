@@ -699,14 +699,43 @@ def check_bare_citations(problems: list[str]) -> None:
             )
 
 
+# A workflow's comment, from a number sign at the line's start or after a space to the line's end, which names
+# nothing a runner reads, and the words of the finding for a folder no workflow names.
+WORKFLOW_COMMENT = re.compile(r"(?:^|\s)#.*$")
+UNNAMED = "no workflow at the repository's root names this folder by its whole path outside a comment"
+
+
+def workflow_texts(top: Path) -> list[str]:
+    """The text of every workflow in the folder at a repository's top, the one place a hosted runner reads them, in name order."""
+    folder = top / ".github/workflows"
+    if not folder.is_dir():
+        return []
+    return [path.read_text(encoding="utf-8", errors="replace") for path in sorted(folder.iterdir()) if path.suffix in (".yml", ".yaml") and path.is_file()]
+
+
+def names_folder(workflow: str, folder: str) -> bool:
+    """Whether a workflow names a folder outside a comment, as a whole path and never as a piece of a longer name."""
+    named = re.compile(rf"(?<![\w.-]){re.escape(folder)}(?![\w.-])")
+    return any(named.search(WORKFLOW_COMMENT.sub("", line)) for line in workflow.split("\n"))
+
+
+def unnamed_folders(folders: list[str]) -> list[str]:
+    """The folders no workflow at the repository's top names, each a project whose gate then runs nowhere."""
+    top = git("rev-parse", "--show-toplevel").strip()
+    workflows = workflow_texts(Path(top)) if folders and top else []
+    return [folder for folder in folders if not any(names_folder(workflow, folder) for workflow in workflows)]
+
+
 def check_nested(problems: list[str]) -> None:
-    """Every project kept inside this one carries a docs audit of its own, so a file the prose checks leave alone is one another audit reads."""
+    """Every project kept inside this one carries a docs audit of its own and is named by a workflow of the repository, so its files are read and its gate runs somewhere."""
     tracked = set(tracked_files())
+    roots = nested_roots()
     problems.extend(
         f"{root}/: carries a guide of its own and no docs audit, so no audit reads it; adopt a style in the folder, whose audit comes with it, or remove the guide, which returns the folder to this project"
-        for root in nested_roots()
+        for root in roots
         if not any(f"{root}/{audit}" in tracked for audit in NESTED_AUDITS)
     )
+    problems.extend(f"{root}/: {UNNAMED}, so the gate of the project kept in it runs nowhere; add steps to a workflow at the repository's root that run its guide's commands in this folder" for root in unnamed_folders(roots))
 
 
 # A suite replaces a collaborator only at a declared seam, by a hand-written fake, so nothing tracked under tests/
@@ -2173,9 +2202,12 @@ def prove_nested_project() -> int:
     failures = wrong(f"a project kept inside this one was read past its folder or asked for the audit it carries: {noise}") if noise else 0
     failures += expect(problems, f"{NESTED_PLANT}/: exists in the tree but has no room", "the folder of a project kept inside this one")
     failures += expect(problems, f"{NESTED_PLANT}.md carries 3 em dashes", "a file beside a project kept inside this one")
+    failures += expect(problems, f"{NESTED_PLANT}/: {UNNAMED}", "a project kept inside this one that no workflow names")
     problems, _ = planted_nest(("guide", "notes"))
     failures += expect(problems, f"{NESTED_PLANT}/: carries a guide of its own and no docs audit", "a guide with no audit beside it")
     problems, advice = planted_nest(("notes",))
+    if any(UNNAMED in p for p in problems):
+        failures += wrong("a folder under no guide was asked for a workflow that names it")
     for needle in ("notes.md carries 3 em dashes", "notes.md:1: carries U+200B", "notes.md:2: cites record 0001 by bare number"):
         failures += expect(problems, needle, "a file under no guide")
     failures += expect(advice, "notes.md:3: inflated vocabulary", "a file under no guide")
@@ -2183,6 +2215,56 @@ def prove_nested_project() -> int:
         print("kept project spelling case skipped: codespell is not on PATH")
         return failures
     return failures + expect(advice, "reciever ==> receiver", "a file under no guide")  # codespell:ignore reciever
+
+
+# The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
+# are the ones at the repository's top and never the project's own. Each folder beside the audit's own is a
+# project kept inside that project. The workflows name five of them in the ways a step can and brush past the rest.
+WORKFLOW_NAMED = ("below", "by-cd", "by-key", "quoted", "under-longer")
+WORKFLOW_UNNAMED = ("after-code", "at-start", "dotted", "dotted-before", "hyphened", "in-comment", "in-own-folder", "in-text", "longer", "prefixed", "v1.2", "word")
+
+
+def workflow_plants(prefix: str) -> dict[str, str]:
+    """The proof's files at the repository's top, two workflows and a file beside them that is none, and the project's own workflow, which runs nowhere."""
+    first = (
+        "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+        f"        working-directory: {prefix}by-key\n    steps:\n"
+        f"      - run: cd {prefix}by-cd && make\n"
+        f"      - run: make -C Seat/{prefix}under-longer\n"
+        f"      - run: cat {prefix}below/notes.txt\n"
+        f"      - run: make # {prefix}after-code\n"
+        f"      # {prefix}in-comment has no steps yet\n"
+        f"# {prefix}at-start has none either\n"
+        f"      - run: ls {prefix}longer-name {prefix}dotted.old {prefix}wordy un{prefix}prefixed un-{prefix}hyphened un.{prefix}dotted-before {prefix}v1x2\n"
+    )
+    return {
+        ".github/workflows/ci.yml": first,
+        ".github/workflows/more.yaml": f'on: push\njobs:\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd "{prefix}quoted" && make\n',
+        ".github/workflows/notes.txt": f"{prefix}in-text\n",
+        "seat/.github/workflows/ci.yml": f"on: push\njobs:\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd {prefix}in-own-folder && make\n",
+    }
+
+
+def prove_workflow_names() -> int:
+    """A copy of this audit, kept in a folder of a repository of the proof's own making, names exactly the kept projects no workflow at the repository's top names."""
+    with tempfile.TemporaryDirectory() as scratch:
+        top = Path(scratch)
+        fixture_git(top, "init", "-q")
+        fixture_git(top, "config", "core.autocrlf", "false")
+        plants = workflow_plants("") | {f"seat/{name}/{GUIDE}": "# Planted\n" for name in (*WORKFLOW_NAMED, *WORKFLOW_UNNAMED)}
+        for rel, text in plants.items():
+            (top / rel).parent.mkdir(parents=True, exist_ok=True)
+            (top / rel).write_bytes(text.encode())
+        (top / "seat" / AUDIT_HOME).parent.mkdir(parents=True, exist_ok=True)
+        (top / "seat" / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        fixture_git(top, "add", "-A")
+        fixture_git(top, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=top / "seat", env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
+    named = sorted(line.split("/: ", 1)[0] for line in done.stdout.splitlines() if UNNAMED in line)
+    if named == sorted(WORKFLOW_UNNAMED):
+        return 0
+    return wrong(f"of the projects kept in the proof's repository the audit named {named or done.stderr.strip()[-200:]} as ones no workflow names, where {sorted(WORKFLOW_UNNAMED)} are")
 
 
 def prove_overlay_guide() -> int:
@@ -3463,6 +3545,7 @@ def selftest() -> int:
         prove_record_dashes,
         prove_declared_dashes,
         prove_nested_project,
+        prove_workflow_names,
         prove_overlay_guide,
         prove_twin_numbers,
         prove_state_plants,

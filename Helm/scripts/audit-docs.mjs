@@ -1073,9 +1073,38 @@ function adviseSpelling() {
     }
   }
 }
-// Every project kept inside this one carries a docs audit of its own, so a file the prose checks leave alone is one another audit reads.
+// A workflow's comment, from a number sign at the line's start or after a space to the line's end, which names
+// nothing a runner reads, and the words of the finding for a folder no workflow names.
+const WORKFLOW_COMMENT = /(?:^|\s)#.*$/;
+const UNNAMED = "no workflow at the repository's root names this folder by its whole path outside a comment";
+
+/** The text of every workflow in the folder at a repository's top, the one place a hosted runner reads them, in name order. */
+function workflowTexts(top) {
+  const folder = join(top, ".github", "workflows");
+  if (!existsSync(folder) || !statSync(folder).isDirectory()) return [];
+  return readdirSync(folder)
+    .filter((name) => /\.ya?ml$/.test(name) && statSync(join(folder, name)).isFile())
+    .sort()
+    .map((name) => readFileSync(join(folder, name), "utf-8"));
+}
+
+/** Whether a workflow names a folder outside a comment, as a whole path and never as a piece of a longer name. */
+function namesFolder(workflow, folder) {
+  const named = new RegExp(`(?<![\\w.-])${folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w.-])`);
+  return workflow.split(/\r?\n/).some((line) => named.test(line.replace(WORKFLOW_COMMENT, "")));
+}
+
+/** The folders no workflow at the repository's top names, each a project whose gate then runs nowhere. */
+function unnamedFolders(folders) {
+  const top = git("rev-parse", "--show-toplevel").trim();
+  const workflows = folders.length > 0 && top ? workflowTexts(top) : [];
+  return folders.filter((folder) => !workflows.some((workflow) => namesFolder(workflow, folder)));
+}
+
+// Every project kept inside this one carries a docs audit of its own and is named by a workflow of the repository, so its files are read and its gate runs somewhere.
 function checkNested() {
   const tracked = new Set(trackedFiles());
+  for (const root of unnamedFolders(nestedRoots())) problems.push(`${root}/: ${UNNAMED}, so the gate of the project kept in it runs nowhere; add steps to a workflow at the repository's root that run its guide's commands in this folder`);
   for (const root of nestedRoots()) {
     if (!NESTED_AUDITS.some((audit) => tracked.has(`${root}/${audit}`))) problems.push(`${root}/: carries a guide of its own and no docs audit, so no audit reads it; adopt a style in the folder, whose audit comes with it, or remove the guide, which returns the folder to this project`);
   }

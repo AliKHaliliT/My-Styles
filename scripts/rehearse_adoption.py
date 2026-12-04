@@ -242,6 +242,15 @@ def gate_findings(label: str, child: Path, audit: list[str], selftest: list[str]
     return findings
 
 
+def kept_job(workflow: str, folder: str) -> str:
+    """The job whoever adopts a project kept in a folder adds to the outer workflow, running that project's commands there behind the outer workflow's own checkout."""
+    checkout = next((line.strip() for line in workflow.split("\n") if "uses: actions/checkout@" in line), "")
+    return (
+        f"\n  kept:\n    name: The project kept in {folder}\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: {folder}\n"
+        f"    steps:\n      {checkout}\n      - run: npm ci\n      - run: npm run docs\n      - run: npm run lint\n      - run: npm test\n"
+    )
+
+
 def rehearse_nested(pin: str, workspace: Path) -> list[str]:
     """Every way a project kept inside another disagreed with the rehearsal, each gate run where it lives.
 
@@ -264,6 +273,8 @@ def rehearse_nested(pin: str, workspace: Path) -> list[str]:
         + f"\n```text\nmy_project/\n└── {folder}/    # The client, a project of its own under its own guide\n```\n",
         encoding="utf-8",
     )
+    workflow = child / ".github/workflows/ci.yml"
+    workflow.write_text(workflow.read_text(encoding="utf-8").rstrip("\n") + "\n" + kept_job(workflow.read_text(encoding="utf-8"), folder), encoding="utf-8")
     build_history(child, ("scripts", f"{folder}/scripts"))
     findings = gate_findings(f"{outer} with {inner} kept inside it", child, gates[outer][0], gates[outer][1], folder)
     return findings + gate_findings(f"{inner} kept inside {outer}", child / folder, gates[inner][0], gates[inner][1])
