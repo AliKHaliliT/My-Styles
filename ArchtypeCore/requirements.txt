@@ -1,4 +1,9 @@
 fastapi
+# FastAPI brings the telemetry library in and, through its 0.165.1, calls the library's logger function
+# by position, where the library's 1.46.0 takes all but the name by keyword, so every request answers
+# 500 where the two are installed together. The line and this comment go once the suite passes in a
+# fresh environment installed without them, and STATE.md holds that work until then.
+opentelemetry-api<1.46
 uvicorn[standard]
 sqlalchemy[asyncio]
 alembic
