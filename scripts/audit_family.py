@@ -26,12 +26,23 @@ The third duty is the root's own workflow, which no seat's audit reads: every
 action it uses from another repository is pinned to a commit with its version
 named beside it, the rule each seat's docs audit holds for the seat's own
 workflow. Run with --selftest to see that rule fire against a planted tag.
+
+The fourth duty is the family's own tools, each a single file run as a
+command on machines whose own text encoding is not UTF-8. A tool names UTF-8
+wherever it runs a program and reads its text, and makes its own output UTF-8
+before it prints, so a character the machine's encoding lacks stops neither
+the reading nor the printing. The rule reads each tool's syntax tree, because
+the linter's rule for an unnamed encoding sees a file opened and not a program
+run, and --selftest plants a tool that breaks each part of it.
 """
 
+import ast
 import hashlib
+import io
 import re
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -443,9 +454,133 @@ def prove_landing() -> int:
     return 0
 
 
+# The family's own tools. Each is one file run as a command, and the copies the seats carry are held to
+# these originals by the lists above, so a tool is read once here.
+TOOLS = [
+    "scripts/audit_family.py",
+    "scripts/audit_treasury.py",
+    "scripts/rehearse_adoption.py",
+    "Keel/scripts/audit_docs.py",
+    "Keel/scripts/cut_edition.py",
+    "Quiver/scripts/audit_inquiry.py",
+]
+# The calls that run a program, and the keywords that make one read and write text or say how it does.
+RUNNERS = ("run", "Popen", "check_output", "check_call", "call")
+TEXT_MODE = {"text", "universal_newlines", "encoding", "errors"}
+
+
+def speak_utf8() -> None:
+    """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+def function_named(tree: ast.Module, name: str) -> ast.FunctionDef | None:
+    """The function of that name at the top of a module, or nothing."""
+    return next((node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name), None)
+
+
+def runs_a_program(node: ast.AST) -> bool:
+    """Whether a node is a call of the subprocess module that runs a program."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in RUNNERS):
+        return False
+    return isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"
+
+
+def unnamed_readers(tree: ast.Module) -> list[int]:
+    """The line of every call that runs a program in text mode without saying that it reads UTF-8 and replaces a byte outside it."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and runs_a_program(node):
+            said = {keyword.arg: keyword.value.value for keyword in node.keywords if isinstance(keyword.value, ast.Constant)}
+            if TEXT_MODE & {keyword.arg for keyword in node.keywords} and (said.get("encoding"), said.get("errors")) != ("utf-8", "replace"):
+                lines.append(node.lineno)
+    return lines
+
+
+def speaks_first(entry: ast.FunctionDef) -> bool:
+    """Whether a tool's entry calls speak_utf8 before any other statement, its docstring apart."""
+    body = entry.body[1:] if ast.get_docstring(entry) is not None else entry.body
+    if not body or not isinstance(body[0], ast.Expr) or not isinstance(body[0].value, ast.Call):
+        return False
+    called = body[0].value.func
+    return isinstance(called, ast.Name) and called.id == "speak_utf8"
+
+
+def check_tools(problems: list[str], root: Path, tools: list[str]) -> None:
+    """Every tool names UTF-8 where it runs a program and reads its text, and makes its output UTF-8 before it prints, by this file's own function."""
+    own = function_named(ast.parse(Path(__file__).read_text(encoding="utf-8")), "speak_utf8")
+    for rel in tools:
+        path = root / rel
+        if not path.is_file():
+            problems.append(f"{rel}: named as a tool of the family, and missing")
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        problems.extend(
+            f"{rel}:{line}: runs a program and reads its text in the machine's own encoding or stops on a byte outside UTF-8; name both on the call, encoding utf-8 and errors replace"
+            for line in unnamed_readers(tree)
+        )
+        speaker, entry = function_named(tree, "speak_utf8"), function_named(tree, "main")
+        if speaker is None or own is None or ast.dump(speaker) != ast.dump(own):
+            problems.append(f"{rel}: its speak_utf8 is not the family audit's own, statement for statement; copy that function over it, since every tool prints UTF-8 by the one text")
+        if entry is None or not speaks_first(entry):
+            problems.append(f"{rel}: main does not call speak_utf8 before anything else, so a line it prints can be one the machine's encoding lacks")
+
+
+def prove_tools() -> int:
+    """A legal tool raises nothing, and a reader that does not say UTF-8 and replace, a speak_utf8 that is changed or gone, an entry that prints first and a tool that is missing each raise their finding."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    own = function_named(ast.parse(source), "speak_utf8")
+    speaker = (ast.get_source_segment(source, own) if own is not None else None) or ""
+    reader = 'capture_output=True, text=True, encoding="utf-8", errors="replace", check=False'
+    legal = (
+        f"import io\nimport subprocess\nimport sys\n\n\n{speaker}\n\n\n"
+        'def main() -> int:\n    """Run."""\n    speak_utf8()\n'
+        f'    return subprocess.run(["git", "status"], {reader}).returncode\n'
+    )
+    unnamed = "runs a program and reads its text in the machine's own encoding or stops on a byte outside UTF-8"
+    foreign = "its speak_utf8 is not the family audit's own"
+    late = "main does not call speak_utf8 before anything else"
+    plants: list[tuple[str, str | None]] = [
+        (legal, None),
+        (legal.replace('    """Run."""\n', ""), None),
+        (legal.replace("    speak_utf8()\n    return", '    speak_utf8()\n    other.run(["x"], text=True)\n    return'), None),
+        (legal.replace(reader, "capture_output=True, universal_newlines=True, check=False"), unnamed),
+        (legal.replace(reader, 'capture_output=True, encoding="utf-8", check=False'), unnamed),
+        (legal.replace(reader, 'capture_output=True, errors="replace", check=False'), unnamed),
+        (legal.replace('encoding="utf-8", errors="replace"', 'encoding="latin-1", errors="replace"'), unnamed),
+        (legal.replace('encoding="utf-8", errors="replace"', 'encoding="utf-8", errors="strict"'), unnamed),
+        (legal.replace('errors="backslashreplace"', 'errors="strict"'), foreign),
+        (legal.replace("def speak_utf8", "def speak_plainly"), foreign),
+        (legal.replace("    speak_utf8()\n", ""), late),
+        (legal.replace("    speak_utf8()\n", '    print("first")\n    speak_utf8()\n'), late),
+    ]
+    # The names are written out here, so a name dropped from the rule's own list is a plant that stops firing.
+    plants += [(legal.replace("subprocess.run(", f"subprocess.{runner}(").replace(reader, "text=True"), unnamed) for runner in ("run", "Popen", "check_output", "check_call", "call")]
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        for text, needle in plants:
+            (Path(scratch) / "PLANTED.py").write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            check_tools(problems, Path(scratch), ["PLANTED.py"])
+            if needle is None and problems:
+                print(f"WRONG: a legal tool raised {problems[:2]}")
+                failures += 1
+            if needle is not None and not any(needle in p for p in problems):
+                print(f"WRONG: a planted tool did not raise {needle!r}")
+                failures += 1
+        absent: list[str] = []
+        check_tools(absent, Path(scratch), ["ABSENT.py"])
+        if not any("named as a tool of the family, and missing" in p for p in absent):
+            print("WRONG: a tool the list names and the tree lacks raised nothing")
+            failures += 1
+    return failures
+
+
 def selftest() -> int:
-    """The pin rule and the landing rule fire on each planted defect."""
-    failures = prove_action_pins() + prove_landing()
+    """The pin rule, the landing rule and the tool rule fire on each planted defect."""
+    failures = prove_action_pins() + prove_landing() + prove_tools()
     if failures:
         print(f"{failures} rule(s) did not fire.")
         return 1
@@ -454,7 +589,8 @@ def selftest() -> int:
 
 
 def main() -> int:
-    """Compare every copy of every shared block, hold the root's workflow to its pins and its landing page to its seats, and report each divergence."""
+    """Compare every copy of every shared block, hold the root's workflow to its pins, its landing page to its seats and its tools to UTF-8, and report each divergence."""
+    speak_utf8()
     if "--selftest" in sys.argv:
         return selftest()
     problems: list[str] = []
@@ -463,6 +599,7 @@ def main() -> int:
     check_carried_trees(problems)
     check_action_pins(problems, ROOT)
     check_landing(problems, ROOT)
+    check_tools(problems, ROOT, TOOLS)
 
     for problem in problems:
         print(problem)

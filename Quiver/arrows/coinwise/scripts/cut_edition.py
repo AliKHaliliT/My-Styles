@@ -611,7 +611,7 @@ def take_nested(cut: Cut, nest: str) -> None:
         target = Path(scratch) / "cut"
         asked = [runner, tool, cut.tier, str(target), "--nested", *(["--silent"] if cut.silent else [])]
         # The nested tool is this project's own tracked file and the arguments are this script's constants.
-        done = subprocess.run(asked, cwd=ROOT / nest, capture_output=True, text=True, encoding="utf-8", check=False)  # noqa: S603
+        done = subprocess.run(asked, cwd=ROOT / nest, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
         said = [line for line in done.stdout.splitlines() if line.strip()]
         if done.returncode != 0:
             cut.problems.extend(f"{nest}/{line}" for line in said[:-1] or [done.stderr.strip() or "its tool said nothing"])
@@ -726,8 +726,16 @@ def run(tier: str, destination: Path, silent: bool, nested: bool) -> int:
     return 0
 
 
+def speak_utf8() -> None:
+    """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> int:
     """Cut an edition, or prove the tool."""
+    speak_utf8()
     flags = {arg for arg in sys.argv[1:] if arg.startswith("--")}
     args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
     if "--selftest" in flags:
@@ -893,7 +901,7 @@ def cut_fixture(root: Path, out: Path, *args: str) -> tuple[int, str, dict[str, 
     """One cut of a fixture by its own copy of this tool: how it ended, what it said, and what it wrote."""
     asked = [sys.executable, "scripts/cut_edition.py", args[0], str(out), *args[1:]]
     # The tool run is the fixture's copy of this file and the arguments are this script's constants.
-    done = subprocess.run(asked, cwd=root, capture_output=True, text=True, encoding="utf-8", check=False)  # noqa: S603
+    done = subprocess.run(asked, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
     found = sorted(path for path in out.rglob("*") if path.is_file()) if out.exists() else []
     return done.returncode, done.stdout, {path.relative_to(out).as_posix(): path.read_bytes().decode("utf-8") for path in found}
 

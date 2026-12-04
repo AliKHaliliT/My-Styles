@@ -11,6 +11,7 @@ the client's in its folder, because an audit that reads a project kept inside it
 project to a law it never adopted. The family workflow runs it on every change.
 """
 
+import io
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ NESTED = ("ArchtypeCore", "Helm", "web")
 
 def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     """One command in one directory, its output kept for the report."""
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=False, shell=False)
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, shell=False)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -268,8 +269,16 @@ def rehearse_nested(pin: str, workspace: Path) -> list[str]:
     return findings + gate_findings(f"{inner} kept inside {outer}", child / folder, gates[inner][0], gates[inner][1])
 
 
+def speak_utf8() -> None:
+    """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> int:
     """Rehearse every seat and report."""
+    speak_utf8()
     pin = run(["git", "rev-parse", "--short=12", "HEAD"], ROOT).stdout.strip() or "000000000000"
     findings: list[str] = []
     with tempfile.TemporaryDirectory(prefix="rehearse-", ignore_cleanup_errors=True) as scratch:

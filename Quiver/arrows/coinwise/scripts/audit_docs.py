@@ -249,7 +249,7 @@ def git(*args: str, stdin: str = "") -> str:
     if memory is not None and key in memory:
         return memory[key]
     # The arguments are this script's own constants and git is the tool the family runs on.
-    done = subprocess.run(["git", *args], cwd=ROOT, input=stdin or None, capture_output=True, text=True, check=False)  # noqa: S603, S607
+    done = subprocess.run(["git", *args], cwd=ROOT, input=stdin or None, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603, S607
     answer = done.stdout if done.returncode == 0 else ""
     if memory is not None:
         memory[key] = answer
@@ -765,7 +765,7 @@ def advise_spelling(advice: list[str], limit: int = SPELLING_BATCH) -> None:
     # the project's own list of terms, which lives beside the check and is never recopied, and paths git tracks.
     own_terms = ["--ignore-words", IGNORE_FILE] if (ROOT / IGNORE_FILE).is_file() else []
     for batch in spelling_batches(spelling_paths(set(own_files()) - declared_generated()), limit):
-        done = subprocess.run([tool, "--builtin", CODESPELL_BUILTIN, *own_terms, *batch], cwd=ROOT, capture_output=True, text=True, check=False)  # noqa: S603
+        done = subprocess.run([tool, "--builtin", CODESPELL_BUILTIN, *own_terms, *batch], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
         advice.extend(
             f"{line.strip()}; correct it, or name a real term of the domain in {IGNORE_FILE}, one word per line"
             for line in done.stdout.splitlines()
@@ -2321,6 +2321,40 @@ def aged_findings(commits: list[tuple[int, bool, tuple[tuple[str, str], ...]]], 
     return [line for line in done.stdout.splitlines() if "has stood unchanged" in line]
 
 
+# The environment of a machine whose own text encoding carries no more than ASCII, with the interpreter told not
+# to rescue it, and a hyphen no single-byte encoding of the West holds, written by its number so this file stays plain.
+PLAIN_LOCALE = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C", "LANG": "C"}
+OUTSIDE = "\u2010"
+
+
+def prove_plain_locale() -> int:
+    """A character the machine's own encoding lacks is read from git and printed whole, by a copy of this audit in a repository of the proof's own making."""
+    record = "# 0001. Planted record\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Context\n\nA planted line.\n"
+    upstream = (
+        "# Upstream\n\nAligned to Planted at 0123456789ab.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\n"
+        f"### {date.today().isoformat()} Planted {OUTSIDE} entry\n\nPin: 0123456789ab\n\n**What it is.** x.\n"
+    )
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        # The record is committed with one byte that is no UTF-8 at all, as a file in another encoding would hold.
+        for rel, data in ((AUDIT_HOME, Path(__file__).read_bytes()), ("docs/decisions/0001-planted-record.md", record.encode() + b"A byte \xff apart.\n"), ("docs/UPSTREAM.md", upstream.encode())):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        fixture_git(root, "add", "-A")
+        fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+        # The change brings the hyphen in and takes that byte's line away, so git's answer holds both and the file on disk is sound.
+        (root / "docs/decisions/0001-planted-record.md").write_bytes(record.replace("A planted line.", f"A planted {OUTSIDE} line.").encode())
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(**PLAIN_LOCALE), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
+    failures = 0
+    for needle, did in (("edited beyond its Status line in the working tree", "read a record's change that holds"), (f"Planted {OUTSIDE} entry", "print an entry's title that holds")):
+        if needle not in done.stdout:
+            failures += wrong(f"under a plain locale the audit did not {did} a character outside it, and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return failures
+
+
 def prove_queue_age() -> int:
     """A queued entry a day past two horizons is named, while a deferred one a day short and one in flight are not, and an entry older than the rule is counted from the rule's arrival."""
     today = date.today()
@@ -3434,6 +3468,7 @@ def selftest() -> int:
         prove_state_plants,
         prove_state_points,
         prove_queue_age,
+        prove_plain_locale,
         prove_upstream_plants,
         prove_docstring_plants,
         prove_layout_plants,
@@ -3469,8 +3504,16 @@ def selftest() -> int:
     return close(*run_proofs(proofs))
 
 
+def speak_utf8() -> None:
+    """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> int:
     """Run every check and report each disagreement between the tree and its conventions, or prove the checks."""
+    speak_utf8()
     if "--selftest" in sys.argv:
         return selftest()
     with run_memory():

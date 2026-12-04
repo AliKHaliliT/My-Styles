@@ -24,6 +24,7 @@ is printed as advice, and the advice falls silent once the record has landed, si
 in a merged record stays.
 """
 
+import io
 import re
 import subprocess
 import sys
@@ -44,7 +45,7 @@ RECORD = re.compile(r"treasury/(?:decisions/[^/]+|\d{4}-[^/]+/\d\d-[^/]+)\.md$")
 def git(*args: str) -> str:
     """One git call against the repository this file lives in; empty when git says no."""
     # The arguments are this script's own constants and git is the tool the family runs on.
-    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=False)
+    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     return done.stdout if done.returncode == 0 else ""
 
 
@@ -301,8 +302,16 @@ def selftest() -> int:
     return failures
 
 
+def speak_utf8() -> None:
+    """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> int:
     """Hold the index of shared names to the findings, or prove the checks when asked."""
+    speak_utf8()
     if "--selftest" in sys.argv[1:]:
         return selftest()
     problems, advice, count = run(TREASURY)
