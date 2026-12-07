@@ -20,6 +20,8 @@ What must stay true about this product, one row per claim, each bound to the hol
 | No suite replaces a collaborator by patching a module's internals. | `scripts/audit_docs.py` "module mocking is banned" | impossible |
 | An engine laid out as the engines README says is collected by the suite run, and its suites and ports pass the lint as the app's do. | `tests/test_engines.py` "test_the_suite_run_collects_an_engines_suites" | listed cases |
 | An upstream entry carries no address, URL, email or absolute path. | `scripts/audit_docs.py` "check_upstream_entry" | impossible |
+| An aligned project keeps a record that names its commit, the files its style carries verbatim as the alignment left them, and its alignment within the horizon or postponed in writing by an entry that names the aligned commit. | `scripts/audit_docs.py` "check_alignment" | impossible |
+| A project whose last commit carries its style's records carries its upstream file. | `scripts/audit_docs.py` "check_upstream_kept" | impossible |
 | A token is accepted only under the configured algorithm, so one signed with the right secret under another algorithm is refused. | `tests/app/core/security/test_local_auth.py` "test_a_token_signed_under_another_algorithm_is_refused" | listed cases |
 | A token signed with another secret, or not signed at all, is refused. | `tests/app/core/security/test_local_auth.py` "test_an_unsigned_token_is_refused_whatever_its_claims_say" | listed cases |
 | A token without its expiry or its subject is refused. | `tests/app/core/security/test_local_auth.py` "test_a_token_without_an_expiry_is_refused" | listed cases |

@@ -22,6 +22,8 @@ What must stay true about this product, one row per claim, each bound to the hol
 | No request from a suite leaves the loopback, through fetch or through a Node HTTP function imported by name. | `tests/src/mocks/node.test.ts` "imported by name" | listed cases |
 | No suite replaces a collaborator by patching a module's internals. | `scripts/audit-docs.mjs` "module mocking is banned" | impossible |
 | An upstream entry carries no address, URL, email or absolute path. | `scripts/audit-docs.mjs` "checkUpstream" | impossible |
+| An aligned project keeps a record that names its commit, the files its style carries verbatim as the alignment left them, and its alignment within the horizon or postponed in writing by an entry that names the aligned commit. | `scripts/audit-docs.mjs` "checkAlignment" | impossible |
+| A project whose last commit carries its style's records carries its upstream file. | `scripts/audit-docs.mjs` "checkUpstreamKept" | impossible |
 | Every install script the manifest approves belongs to a package the lock installs, at the version the lock installs. | `scripts/audit-docs.mjs` "checkApprovedScripts" | impossible |
 | Every theme's tokens clear the contrast floors, text at 4.5:1 and a control's edge at 3:1, against the surface and the card. | `tests/src/app/styles/tokens.test.ts` "clears the contrast floors" | listed cases |
 | An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut-edition.mjs` "proveSilent" | listed cases |

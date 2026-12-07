@@ -97,7 +97,9 @@ def shape_child(child: Path, style: str, pin: str, today: str) -> None:
     # its numbers has, so no record numbered 0001 is the project's own.
     own = max(numbers) + 1
     own_record = decisions / f"{own:04d}-adopt-the-style-as-this-project-s-law.md"
-    own_record.write_text(record_text(f"{own:04d}", f"Adopt the {style} style as this project's law", today), encoding="utf-8")
+    # The adoption's record names the commit the project aligned to, which the docs audit asks of every alignment.
+    adoption = record_text(f"{own:04d}", f"Adopt the {style} style as this project's law", today).replace("It has one.", f"The project is aligned to {style} at {pin}.")
+    own_record.write_text(adoption, encoding="utf-8")
     # A long-named record committed before the audit arrives; the cap must leave it alone.
     long_record = decisions / f"{own + 1:04d}-{LONG_TITLE}.md"
     long_record.write_text(record_text(f"{own + 1:04d}", "A record from before the cap arrived", today), encoding="utf-8")

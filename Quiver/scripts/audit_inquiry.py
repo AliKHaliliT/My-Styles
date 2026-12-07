@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -1314,6 +1315,7 @@ def check_upstream(problems: list[str], root: Path) -> None:
         problems.append("docs/UPSTREAM.md: says Nothing open. beside open entries")
     today = datetime.now(UTC).date()
     file_pin = aligned_pin(text)
+    check_alignment(problems, root, file_pin, today)
     for index, entry in enumerate(entries):
         end = entries[index + 1].start() if index + 1 < len(entries) else len(body)
         check_upstream_entry(problems, entry, body[entry.end():end], today, file_pin)
@@ -1328,6 +1330,115 @@ def aligned_pin(text: str) -> str:
 def same_commit(one: str, other: str) -> bool:
     """Whether two abbreviations can name one commit, the shorter being the start of the longer, as an empty one is of any."""
     return one.startswith(other) or other.startswith(one)
+
+
+# This sentence dates the alignment rule's arrival in the tree's own history, as the scopes above date theirs, so a
+# project is held from the commit that brought it the rule and never for a day before it.
+ALIGNMENT_SCOPE = "an alignment held to a record of the project's own, to the horizon and to the files the style carries verbatim"
+# The entry of the state file's Deferred section that postpones a re-alignment, which names the commit and gives a reason.
+POSTPONED = re.compile(r"^- Re-alignment past `?(?P<pin>[0-9a-f]{7,40})`? is postponed, because \w")
+# A row of the guide's index that marks its document as one the style carries verbatim, and what else a project
+# carries so, the audit, the edition tool and the folder of the style's records.
+FROZEN_ROW = re.compile(r"^\| \[[^\]]+\]\((?P<path>[^)]+)\) \|.*Frozen; do not edit\.", re.MULTILINE)
+FROZEN_TOOLS = ("scripts/audit_inquiry.py", "scripts/cut_edition.py", "docs/inherited")
+# The words of the findings, which the proof of the rule reads back.
+UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to"
+DRIFTED = "a file the style carries verbatim changes only when the project re-aligns"
+REALIGNING = "a re-alignment names its new template commit on the first line of docs/UPSTREAM.md in the same change, so if this change is a re-alignment, name the commit there, and if it is not,"
+CARRY = "carry it as an open entry in docs/UPSTREAM.md that names the file, until a re-alignment resolves it"
+OVERDUE = "re-align to the template, or postpone in writing with an entry under Deferred in STATE.md that opens"
+ANSWERED = "a postponement names the commit the project is aligned to, so delete the entry where a re-alignment has answered it, or name the aligned commit in it"
+UPSTREAMLESS = "missing, while this project's last commit carries the style's records under docs/inherited/; a project built from a style keeps its upstream file, whose first line names the commit it is aligned to, so put the file back with git checkout <commit> -- docs/UPSTREAM.md, where <commit> is the newest that git log --diff-filter=AM -- docs/UPSTREAM.md lists"
+
+
+def aligned_since(pin: str) -> str | None:
+    """The commit in which the aligned commit first stood on the upstream file's aligned line, whatever its spelling there, or None while no commit holds it."""
+    found = git("log", "--reverse", "--format=%H", "-G", f"^Aligned to .* at `*{pin[:7]}", "--", "docs/UPSTREAM.md").split("\n")[0].strip()
+    return found or None
+
+
+def alignment_base(pin: str) -> str | None:
+    """The commit an alignment is held from, the one that brought the aligned commit or the one that brought this rule, whichever is later, or None while history holds one of them not yet."""
+    born = aligned_since(pin) if pin else None
+    binding = first_commit(ALIGNMENT_SCOPE, "scripts/audit_inquiry.py")
+    if born is None or binding is None:
+        return None
+    return binding if is_before(born, binding) else born
+
+
+def postpones(text: str, pin: str) -> bool:
+    """Whether a state file's Deferred section postpones the re-alignment past a commit, in the form the rule gives and with a reason."""
+    section = ""
+    for raw in text.split("\n"):
+        if raw.startswith("## "):
+            section = raw[3:].strip()
+        elif section == "Deferred" and (found := POSTPONED.search(raw)) and same_commit(found.group("pin"), pin):
+            return True
+    return False
+
+
+def check_alignment_record(problems: list[str], pin: str) -> None:
+    """A record of the project's own names the commit the project is aligned to, so no alignment is made or moved without one."""
+    decisions = ROOT / "docs/decisions"
+    if not any(pin[:7] in record.read_text(encoding="utf-8", errors="replace") for record in sorted(decisions.glob("*.md"))):
+        problems.append(f"docs/UPSTREAM.md: aligned at {pin}, and {UNRECORDED}")
+
+
+def check_alignment_freeze(problems: list[str], base: str) -> None:
+    """The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, the edition tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed."""
+    frozen = [*FROZEN_ROW.findall(git("show", f"{base}:./AGENTS.md")), *FROZEN_TOOLS]
+    held = f"this project's commit {base[:12]}, from which its alignment is held; {DRIFTED}, and {REALIGNING}"
+    carried = (ROOT / "docs/UPSTREAM.md").read_text(encoding="utf-8", errors="replace").partition("## Open")[2]
+    for row in git("diff", "--relative", "--no-renames", "--name-status", base, "--", *frozen).split("\n"):
+        status, _, path = row.partition("\t")
+        if not path or path in carried:
+            continue
+        if status == "A":
+            problems.append(f"{path}: was not there at {held} remove the file, or {CARRY}")
+        else:
+            problems.append(f"{path}: differs from what it was at {held} put the file back with git checkout {base[:12]} -- {path}, or {CARRY}")
+
+
+def check_alignment_age(problems: list[str], pin: str, base: str, today: date) -> None:
+    """Past the horizon a project re-aligns, or its state file postpones the re-alignment in writing; the age is read from history, where no hand can re-date it."""
+    state = ROOT / "STATE.md"
+    age = (today - commit_date(base)).days
+    if age <= HORIZON_DAYS or (state.exists() and postpones(state.read_text(encoding="utf-8", errors="replace"), pin)):
+        return
+    problems.append(f'docs/UPSTREAM.md: aligned at {pin} for {age} days, past the {HORIZON_DAYS}-day horizon; {OVERDUE} "- Re-alignment past `{pin}` is postponed, because" and goes on to the reason, closing with the date as every entry does')
+
+
+def stale_postponements(text: str, pin: str) -> list[tuple[int, str]]:
+    """Each line of a state file that postpones a re-alignment past another commit than the aligned one, by its number and the commit it names."""
+    return [(number, found.group("pin")) for number, raw in enumerate(text.split("\n"), 1) if (found := POSTPONED.search(raw)) and not same_commit(found.group("pin"), pin)]
+
+
+def check_alignment_postponed(problems: list[str], pin: str) -> None:
+    """A postponement names the commit the project is aligned to, so one a re-alignment has answered does not outlive it."""
+    state = ROOT / "STATE.md"
+    if state.exists():
+        problems.extend(f"STATE.md:{number}: postpones the re-alignment past {named}, and the project is aligned at {pin}; {ANSWERED}" for number, named in stale_postponements(state.read_text(encoding="utf-8", errors="replace"), pin))
+
+
+def check_upstream_kept(problems: list[str], root: Path) -> None:
+    """A project whose last commit carries its style's records carries the upstream file too, so no hold on its alignment is dropped by deleting the file that states it."""
+    if root != ROOT:
+        return
+    if not (ROOT / "docs/UPSTREAM.md").exists() and git("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/inherited").strip():
+        problems.append(f"docs/UPSTREAM.md: {UPSTREAMLESS}")
+
+
+def check_alignment(problems: list[str], root: Path, pin: str, today: date) -> None:
+    """An aligned project is held to its alignment from the commit that made it, by a record of its own that names the commit, by the files the style carries verbatim standing as that commit left them, by the horizon, and by a postponement that names no other commit."""
+    if root != ROOT:
+        return
+    base = alignment_base(pin)
+    if base is None:
+        return
+    check_alignment_record(problems, pin)
+    check_alignment_freeze(problems, base)
+    check_alignment_age(problems, pin, base, today)
+    check_alignment_postponed(problems, pin)
 
 
 def check_upstream_entry(problems: list[str], entry: re.Match[str], chunk: str, today: date, file_pin: str) -> None:
@@ -2348,6 +2459,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_ignored_working_trees(problems, root)
     check_action_pins(problems, root)
     check_stale_branches(problems, root)
+    check_upstream_kept(problems, root)
     check_upstream(problems, root)
     check_record_names(problems, root)
     check_records(problems, root)
@@ -3335,8 +3447,9 @@ def prove_inherited_record() -> int:
         if "(docs/inherited/)" not in index_rows(original_agents.decode("utf-8")):
             agents_path.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", row + b"| [docs/decisions/](docs/decisions/)", 1))
         # The disposition check reads this plant as a record gained by a re-alignment, which its
-        # own proof plants a citing record for; here the plant proves the folder's legality alone.
-        inherited_problems = [p for p in run(ROOT)[0] if "cited by no record" not in p]
+        # own proof plants a citing record for, and the alignment rule reads it as a file no
+        # alignment brought, which its own proof plants; here the plant proves the folder's legality alone.
+        inherited_problems = [p for p in run(ROOT)[0] if "cited by no record" not in p and DRIFTED not in p]
         if any("inherited" in p for p in inherited_problems):
             failures += 1
             print(f"WRONG: a legal inherited record raised {[p for p in inherited_problems if 'inherited' in p][:2]}")
@@ -4012,6 +4125,142 @@ def prove_plain_locale() -> int:
         if needle not in done.stdout:
             failures += broken(f"under a plain locale the audit did not {did} a character outside it, and said {(done.stderr or done.stdout).strip()[-160:]!r}")
     return failures
+
+
+# The alignment proof's repository holds its projects each in a folder, with a copy of this audit, an edition tool, a
+# guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
+# file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
+# stands at its edge, and one project's audit stands on disk alone, in no commit.
+ALIGNED_AT, ELSEWHERE = "0123456789ab", "ba9876543210"
+ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n"
+POSTPONING = f"- Re-alignment past `{ALIGNED_AT}` is postponed, because the planted freeze holds"
+
+
+def aligned_project(at: str = f"at `{ALIGNED_AT}`", recorded: str = ALIGNED_AT, deferred: str = "") -> dict[str, bytes]:
+    """One planted project's files, aligned where the words say, with a record naming the commit given and the state file's Deferred section holding the entry given."""
+    return {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        "scripts/cut_edition.py": b"# The planted edition tool.\n",
+        "AGENTS.md": ALIGNED_GUIDE.encode(),
+        "docs/RULES.md": b"# Rules\n\nA planted rule.\n",
+        "docs/NOTES.md": b"# Notes\n\nA planted note.\n",
+        "docs/UPSTREAM.md": f"# Upstream\n\nAligned to Planted {at}.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\nNothing open.\n".encode(),
+        "docs/decisions/0001-planted-alignment.md": f"# 0001. Planted alignment\n\nStatus: Accepted\nDate: 2026-01-01\n\nAligned at {recorded}.\n".encode(),
+        "STATE.md": (STATE_CANON.replace("- Nothing deferred.\n", deferred) if deferred else STATE_CANON).encode(),
+    }
+
+
+def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str, bytes]]]]:
+    """The proof's three commits, each as its age in days and the files it writes in each project's folder, and last the files that stand on disk in no commit."""
+    unruled = b"# The audit stands on disk alone, in no commit.\n"
+    # Two projects hold no upstream file, one whose commit carries its style's records and one that carries none.
+    bare = {name: data for name, data in aligned_project().items() if name != "docs/UPSTREAM.md"}
+    first = {
+        "aged": aligned_project(),
+        "bare": bare,
+        "fileless": bare | {"docs/inherited/0001-planted.md": b"# 0001. Planted\n"},
+        "postponed": aligned_project(deferred=f"{POSTPONING} ({today.isoformat()})\n"),
+        "respelled": aligned_project(at=f"at {ALIGNED_AT[:7]}", recorded=ALIGNED_AT[:7]),
+        "moved": aligned_project(at=f"at `{ELSEWHERE}`", recorded=ELSEWHERE),
+        "late": aligned_project() | {AUDIT_HOME: b"# The audit arrives with the third commit.\n"},
+        "unruled": aligned_project() | {AUDIT_HOME: unruled},
+        "arrow": aligned_project(at="at the host's own commit"),
+    }
+    second = {"fresh": aligned_project(), "unrecorded": aligned_project(recorded=ELSEWHERE), "drifted": aligned_project(), "carried": aligned_project(), "noted": aligned_project()}
+    # One project's state file still postpones a re-alignment past a commit the project is no longer aligned to.
+    second["answered"] = aligned_project(deferred=f"{POSTPONING.replace(ALIGNED_AT, ELSEWHERE)} ({today.isoformat()})\n")
+    entry = f"### {today.isoformat()} A planted repair\n\nKind: defect\nPin: {ALIGNED_AT}\n\nThe repair stands in `docs/RULES.md` until the template lands it.\n"
+    changed = b"# Rules\n\nA planted rule, changed.\n"
+    moved = aligned_project()
+    third = {
+        "respelled": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"]},
+        "moved": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"], "docs/decisions/0002-planted-re-alignment.md": moved["docs/decisions/0001-planted-alignment.md"]},
+        "late": {AUDIT_HOME: Path(__file__).read_bytes()},
+        "arrow": {"docs/RULES.md": changed},
+        "carried": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"Nothing open.\n", entry.encode())},
+        # The changed file is named above the open entries, where the word carries nothing.
+        "noted": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"a lead, not a verdict.\n", b"a lead, not a verdict, and `docs/RULES.md` is named here, above the open entries.\n")},
+        "drifted": {
+            "docs/RULES.md": changed,
+            "docs/NOTES.md": b"# Notes\n\nA planted note, changed.\n",
+            "AGENTS.md": ALIGNED_GUIDE.replace(" Frozen; do not edit.", "").encode(),
+            "docs/inherited/0001-planted.md": b"# 0001. Planted\n",
+            "scripts/cut_edition.py": b"# The planted edition tool, changed.\n",
+            AUDIT_HOME: Path(__file__).read_bytes() + b"# A planted line the style never shipped.\n",
+        },
+    }
+    return [(HORIZON_DAYS + 1, first), (HORIZON_DAYS, second), (10, third), (None, {"unruled": {AUDIT_HOME: Path(__file__).read_bytes()}})]
+
+
+def alignment_said(project: Path) -> list[str]:
+    """What a copy of this audit, run in one planted project, says of that project's alignment."""
+    # The interpreter is this one and the script is this file's own copy.
+    done = subprocess.run([sys.executable, AUDIT_HOME], cwd=project, env=fixture_env(GIT_OPTIONAL_LOCKS="0"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line for line in done.stdout.splitlines() if any(words in line for words in (UNRECORDED, DRIFTED, OVERDUE, UPSTREAMLESS, ANSWERED)))
+
+
+def alignment_findings(today: date) -> dict[str, list[str]]:
+    """What a copy of this audit says of each planted project's alignment, in a repository of the proof's own making whose commits are dated to put every age at its edge."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        for days, projects in alignment_commits(today):
+            for rel, data in ((f"{project}/{name}", content) for project, files in projects.items() for name, content in files.items()):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            if days is not None:
+                fixture_git(root, "add", "-A")
+                fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture", day=today - timedelta(days=days))
+        folders = sorted(path.name for path in root.iterdir() if path.name != ".git")
+        # The copies only read the repository, so they run side by side, each told to leave the index as it finds it.
+        with ThreadPoolExecutor() as pool:
+            return dict(zip(folders, pool.map(alignment_said, (root / folder for folder in folders)), strict=True))
+
+
+def prove_postponements() -> int:
+    """The entry that postpones a re-alignment counts in the Deferred section alone, opening as the rule gives it, naming the aligned commit in any spelling and going on to a reason, and one that names another commit is named for it."""
+    entry = f"{POSTPONING} (2026-01-01)\n"
+    shapes = [
+        (entry, True),
+        (entry.replace("`", ""), True),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT[:7]), True),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT + "cdef"), True),
+        (entry.replace(ALIGNED_AT, ELSEWHERE), False),
+        (entry.replace(", because the planted freeze holds", ""), False),
+        (entry.replace(", because the planted freeze holds", ", because"), False),
+        (entry.replace("- Re-alignment", "- A planted note that Re-alignment"), False),
+    ]
+    failures = 0
+    for line, counts in shapes:
+        if postpones(STATE_CANON.replace("- Nothing deferred.\n", line), ALIGNED_AT) != counts:
+            failures += broken(f"the entry {line.strip()!r} under Deferred was {'not ' if counts else ''}read as postponing the re-alignment past {ALIGNED_AT}")
+        stale = [named for _, named in stale_postponements(STATE_CANON.replace("- Nothing deferred.\n", line), ALIGNED_AT)]
+        if stale != ([ELSEWHERE] if ELSEWHERE in line else []):
+            failures += broken(f"the entry {line.strip()!r} was read as postponing past {stale or 'no other commit'}, where {'another commit' if ELSEWHERE in line else 'none'} was due")
+    if postpones(STATE_CANON.replace("- Nothing queued.\n", entry), ALIGNED_AT):
+        failures += broken("an entry under Next was read as postponing a re-alignment")
+    return failures
+
+
+def prove_alignment() -> int:
+    """A project a day past the horizon is named and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not."""
+    today = datetime.now(UTC).date()
+    said = alignment_findings(today)
+    if datetime.now(UTC).date() != today:
+        # The day turned while the proof ran, so every age it planted is a day off; the proof starts over.
+        return prove_alignment()
+    overdue = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT} for {HORIZON_DAYS + 1} days, past the {HORIZON_DAYS}-day horizon"]
+    drifted = ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", f"{AUDIT_HOME}: differs", "scripts/cut_edition.py: differs"]
+    unrecorded = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT}, and {UNRECORDED}"]
+    answered = [f"STATE.md:{STATE_CANON.split(chr(10)).index('- Nothing deferred.') + 1}: postpones the re-alignment past {ELSEWHERE}"]
+    wanted = {"aged": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}
+    failures = 0
+    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "unrecorded", "unruled"):
+        found, starts = said.get(project, []), wanted.get(project, [])
+        if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
+            failures += broken(f"of the planted project {project} the audit said {found or 'nothing'} of its alignment, where {starts or 'nothing'} was due")
+    return failures + prove_postponements()
 
 
 def prove_queue_age() -> int:
@@ -4939,6 +5188,7 @@ def selftest() -> int:
         prove_state_plants,
         prove_state_points,
         prove_queue_age,
+        prove_alignment,
         prove_plain_locale,
         prove_template_copy,
         prove_disposition,

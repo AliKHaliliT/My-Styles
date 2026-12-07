@@ -598,6 +598,176 @@ function proveQueueAge() {
   if (younger.length > 0) wrong(`an entry older than the rule was counted from its own first day and named: ${younger.join("; ")}`);
 }
 
+// The alignment proof's repository holds its projects each in a folder, with a copy of the audit, an edition tool, a
+// guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
+// file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
+// stands at its edge, and one project's audit stands on disk alone, in no commit. The words of the findings are the
+// audit's own.
+const ALIGNED_AT = "0123456789ab";
+const ELSEWHERE = "ba9876543210";
+const ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n";
+const POSTPONING = `- Re-alignment past \`${ALIGNED_AT}\` is postponed, because the planted freeze holds`;
+const UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to";
+const DRIFTED = "a file the style carries verbatim changes only when the project re-aligns";
+const OVERDUE = "re-align to the template, or postpone in writing with an entry under Deferred in STATE.md that opens";
+const UPSTREAMLESS = "missing, while this project's last commit carries the style's records under docs/inherited/; a project built from a style keeps its upstream file, whose first line names the commit it is aligned to, so put the file back with git checkout <commit> -- docs/UPSTREAM.md, where <commit> is the newest that git log --diff-filter=AM -- docs/UPSTREAM.md lists";
+const ANSWERED = "a postponement names the commit the project is aligned to, so delete the entry where a re-alignment has answered it, or name the aligned commit in it";
+
+// The copies of the audit only read the repository, so one helper runs them side by side, each told to leave the
+// index as it finds it, and hands back what each printed under its project's name.
+const SIDE_BY_SIDE = `
+const { spawn } = require("node:child_process");
+const { join } = require("node:path");
+const [tree, ...projects] = process.argv.slice(1);
+const run = (project) =>
+  new Promise((done) => {
+    let printed = "";
+    const copy = spawn(process.execPath, [join(tree, project, "scripts", "audit-docs.mjs")], { cwd: join(tree, project) });
+    copy.stdout.on("data", (data) => (printed += data));
+    copy.on("close", () => done([project, printed]));
+  });
+Promise.all(projects.map(run)).then((all) => process.stdout.write(JSON.stringify(all)));
+`;
+
+/** One planted project's files, aligned where the words say, with a record naming the commit given and the state file given. */
+function alignedProject({ at = `at \`${ALIGNED_AT}\``, recorded = ALIGNED_AT, state = STATE_CANON } = {}) {
+  return {
+    "scripts/audit-docs.mjs": readFileSync(AUDIT),
+    "scripts/cut-edition.mjs": "// The planted edition tool.\n",
+    "AGENTS.md": ALIGNED_GUIDE,
+    "docs/RULES.md": "# Rules\n\nA planted rule.\n",
+    "docs/NOTES.md": "# Notes\n\nA planted note.\n",
+    "docs/UPSTREAM.md": `# Upstream\n\nAligned to Planted ${at}.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\nNothing open.\n`,
+    "docs/decisions/0001-planted-alignment.md": `# 0001. Planted alignment\n\nStatus: Accepted\nDate: 2026-01-01\n\nAligned at ${recorded}.\n`,
+    "STATE.md": state,
+  };
+}
+
+/** The projects a day past the horizon whose state files each hold one entry, named by whether the entry postpones the re-alignment. */
+function postponedProjects() {
+  const entry = `${POSTPONING} (${daysAgo(0)})\n`;
+  const deferred = (line) => alignedProject({ state: STATE_CANON.replace("- Nothing deferred.\n", line) });
+  return {
+    postponed: deferred(entry),
+    "postponed-plain": deferred(entry.replaceAll("`", "")),
+    "postponed-short": deferred(entry.replace(ALIGNED_AT, ALIGNED_AT.slice(0, 7))),
+    "postponed-long": deferred(entry.replace(ALIGNED_AT, `${ALIGNED_AT}cdef`)),
+    "unanswered-elsewhere": deferred(entry.replace(ALIGNED_AT, ELSEWHERE)),
+    "unanswered-unreasoned": deferred(entry.replace(", because the planted freeze holds", "")),
+    "unanswered-bare": deferred(entry.replace(", because the planted freeze holds", ", because")),
+    "unanswered-worded": deferred(entry.replace("- Re-alignment", "- A planted note that Re-alignment")),
+    "unanswered-next": alignedProject({ state: STATE_CANON.replace("- Nothing queued.\n", entry) }),
+  };
+}
+
+/** The proof's three commits, each as its age in days and the files it writes in each project's folder, and last the files that stand on disk in no commit. */
+function alignmentCommits() {
+  const changed = "# Rules\n\nA planted rule, changed.\n";
+  const moved = alignedProject();
+  // Two projects hold no upstream file, one whose commit carries its style's records and one that carries none.
+  const bare = Object.fromEntries(Object.entries(moved).filter(([name]) => name !== "docs/UPSTREAM.md"));
+  const first = {
+    bare,
+    fileless: { ...bare, "docs/inherited/0001-planted.md": "# 0001. Planted\n" },
+    aged: alignedProject(),
+    respelled: alignedProject({ at: `at ${ALIGNED_AT.slice(0, 7)}`, recorded: ALIGNED_AT.slice(0, 7) }),
+    moved: alignedProject({ at: `at \`${ELSEWHERE}\``, recorded: ELSEWHERE }),
+    late: { ...alignedProject(), "scripts/audit-docs.mjs": "// The audit arrives with the third commit.\n" },
+    unruled: { ...alignedProject(), "scripts/audit-docs.mjs": "// The audit stands on disk alone, in no commit.\n" },
+    arrow: alignedProject({ at: "at the host's own commit" }),
+    ...postponedProjects(),
+  };
+  const second = { fresh: alignedProject(), unrecorded: alignedProject({ recorded: ELSEWHERE }), drifted: alignedProject(), carried: alignedProject(), noted: alignedProject() };
+  const entry = `### ${daysAgo(0)} A planted repair\n\nKind: defect\nPin: ${ALIGNED_AT}\n\nThe repair stands in \`docs/RULES.md\` until the template lands it.\n`;
+  const third = {
+    respelled: { "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"] },
+    moved: { "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"], "docs/decisions/0002-planted-re-alignment.md": moved["docs/decisions/0001-planted-alignment.md"] },
+    late: { "scripts/audit-docs.mjs": readFileSync(AUDIT) },
+    arrow: { "docs/RULES.md": changed },
+    carried: { "docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace("Nothing open.\n", entry) },
+    // The changed file is named above the open entries, where the word carries nothing.
+    noted: { "docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace("a lead, not a verdict.\n", "a lead, not a verdict, and `docs/RULES.md` is named here, above the open entries.\n") },
+    drifted: {
+      "docs/RULES.md": changed,
+      "docs/NOTES.md": "# Notes\n\nA planted note, changed.\n",
+      "AGENTS.md": ALIGNED_GUIDE.replace(" Frozen; do not edit.", ""),
+      "docs/inherited/0001-planted.md": "# 0001. Planted\n",
+      "scripts/cut-edition.mjs": "// The planted edition tool, changed.\n",
+      "scripts/audit-docs.mjs": Buffer.concat([readFileSync(AUDIT), Buffer.from("// A planted line the style never shipped.\n")]),
+    },
+  };
+  return [
+    [HORIZON_DAYS + 1, first],
+    [HORIZON_DAYS, second],
+    [10, third],
+    [null, { unruled: { "scripts/audit-docs.mjs": readFileSync(AUDIT) } }],
+  ];
+}
+
+/** What a copy of the audit says of each planted project's alignment, in a repository of the proof's own making whose commits are dated to put every age at its edge. */
+function alignmentFindings() {
+  const tree = mkdtempSync(join(tmpdir(), "planted-aligned-"));
+  const said = {};
+  try {
+    fixtureGit(tree, "init", "-q", ".");
+    fixtureGit(tree, "config", "core.autocrlf", "false");
+    for (const [days, projects] of alignmentCommits()) {
+      for (const [rel, content] of Object.entries(projects).flatMap(([project, files]) => Object.entries(files).map(([name, data]) => [join(project, name), data]))) {
+        mkdirSync(dirname(join(tree, rel)), { recursive: true });
+        writeFileSync(join(tree, rel), content);
+      }
+      if (days !== null) fixtureCommit(tree, daysAgo(days));
+    }
+    const projects = readdirSync(tree).filter((name) => name !== ".git").sort();
+    const done = spawnSync(process.execPath, ["-e", SIDE_BY_SIDE, tree, ...projects], { encoding: "utf-8", env: fixtureEnv({ GIT_OPTIONAL_LOCKS: "0" }), maxBuffer: 64 * 1024 * 1024 });
+    for (const [project, printed] of JSON.parse(done.stdout || "[]")) {
+      said[project] = printed.split("\n").filter((line) => [UNRECORDED, DRIFTED, OVERDUE, UPSTREAMLESS, ANSWERED].some((words) => line.includes(words))).sort();
+    }
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+  return said;
+}
+
+/**
+ * A project a day past the horizon is named and one on the horizon's day is not, a postponement in writing answers
+ * it in the Deferred section alone, opening as the rule gives it, naming the aligned commit in any spelling and
+ * going on to a reason, and one that names another commit is named for it, a commit spelled anew keeps its first
+ * day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one
+ * the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim
+ * that changed since the alignment is named and no other, but for one an open entry carries, where a word above the
+ * open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its
+ * style's records and no upstream file is named where one that carries neither is not. The ages are planted at
+ * their edge, so the proof starts over where the day turned while it ran.
+ */
+function proveAlignment() {
+  const day = daysAgo(0);
+  const said = alignmentFindings();
+  if (daysAgo(0) !== day) {
+    proveAlignment();
+    return;
+  }
+  const overdue = [`docs/UPSTREAM.md: aligned at ${ALIGNED_AT} for ${HORIZON_DAYS + 1} days, past the ${HORIZON_DAYS}-day horizon`];
+  const wanted = {
+    aged: overdue,
+    respelled: overdue,
+    drifted: ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", "scripts/audit-docs.mjs: differs", "scripts/cut-edition.mjs: differs"],
+    unrecorded: [`docs/UPSTREAM.md: aligned at ${ALIGNED_AT}, and ${UNRECORDED}`],
+    noted: ["docs/RULES.md: differs"],
+    fileless: [`docs/UPSTREAM.md: ${UPSTREAMLESS}`],
+  };
+  for (const project of Object.keys(postponedProjects())) wanted[project] = project.startsWith("postponed") ? [] : overdue;
+  // The entry that names another commit is named for it too, by its line in the state file.
+  wanted["unanswered-elsewhere"] = [`STATE.md:${STATE_CANON.split("\n").indexOf("- Nothing deferred.") + 1}: postpones the re-alignment past ${ELSEWHERE}`, ...overdue];
+  for (const project of ["arrow", "bare", "carried", "fresh", "late", "moved", "unruled", ...Object.keys(wanted)]) {
+    const found = said[project] ?? [];
+    const starts = wanted[project] ?? [];
+    if (found.length !== starts.length || !found.every((line, index) => line.startsWith(starts[index]))) {
+      wrong(`of the planted project ${project} the audit said ${JSON.stringify(found)} of its alignment, where ${JSON.stringify(starts)} was due`);
+    }
+  }
+}
+
 /** A legal state file, every section holding its empty line, that the point plants are cut from. */
 const STATE_CANON = "# Project State\n\n## Now\n\n- Nothing in flight.\n\n## Next\n\n- Nothing queued.\n\n## Deferred\n\n- Nothing deferred.\n\n## Blocked\n\n- Nothing blocked.\n";
 
@@ -1507,5 +1677,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));

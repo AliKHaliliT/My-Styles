@@ -603,6 +603,102 @@ function sameCommit(one, other) {
   return one.startsWith(other) || other.startsWith(one);
 }
 
+// This sentence dates the alignment rule's arrival in the tree's own history, as the scopes above date theirs, so a
+// project is held from the commit that brought it the rule and never for a day before it.
+const ALIGNMENT_SCOPE = "an alignment held to a record of the project's own, to the horizon and to the files the style carries verbatim";
+// The entry of the state file's Deferred section that postpones a re-alignment, which names the commit and gives a reason.
+const POSTPONED = /^- Re-alignment past `?(?<pin>[0-9a-f]{7,40})`? is postponed, because \w/;
+// A row of the guide's index that marks its document as one the style carries verbatim, and what else a project
+// carries so, the audit with its selftest, the edition tool and the folder of the style's records.
+const FROZEN_ROW = /^\| \[[^\]]+\]\((?<path>[^)]+)\) \|.*Frozen; do not edit\./gm;
+const FROZEN_TOOLS = ["scripts/audit-docs.mjs", "scripts/audit-docs-selftest.mjs", "scripts/cut-edition.mjs", "docs/inherited"];
+// The words of the findings, which the proof of the rule reads back.
+const UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to";
+const DRIFTED = "a file the style carries verbatim changes only when the project re-aligns";
+const REALIGNING = "a re-alignment names its new template commit on the first line of docs/UPSTREAM.md in the same change, so if this change is a re-alignment, name the commit there, and if it is not,";
+const CARRY = "carry it as an open entry in docs/UPSTREAM.md that names the file, until a re-alignment resolves it";
+const OVERDUE = "re-align to the template, or postpone in writing with an entry under Deferred in STATE.md that opens";
+const ANSWERED = "a postponement names the commit the project is aligned to, so delete the entry where a re-alignment has answered it, or name the aligned commit in it";
+const UPSTREAMLESS = "missing, while this project's last commit carries the style's records under docs/inherited/; a project built from a style keeps its upstream file, whose first line names the commit it is aligned to, so put the file back with git checkout <commit> -- docs/UPSTREAM.md, where <commit> is the newest that git log --diff-filter=AM -- docs/UPSTREAM.md lists";
+
+// The commit in which the aligned commit first stood on the upstream file's aligned line, whatever its spelling there, or null while no commit holds it.
+function alignedSince(pin) {
+  return git("log", "--reverse", "--format=%H", "-G", `^Aligned to .* at \`*${pin.slice(0, 7)}`, "--", "docs/UPSTREAM.md").split(/\s+/).filter(Boolean)[0] ?? null;
+}
+
+// The commit an alignment is held from, the one that brought the aligned commit or the one that brought this rule, whichever is later, or null while history holds one of them not yet.
+function alignmentBase(pin) {
+  const born = pin ? alignedSince(pin) : null;
+  const binding = firstCommit(ALIGNMENT_SCOPE, "scripts/audit-docs.mjs");
+  if (born === null || binding === null) return null;
+  return isBefore(born, binding) ? binding : born;
+}
+
+// Whether a state file's Deferred section postpones the re-alignment past a commit, in the form the rule gives and with a reason.
+function postpones(text, pin) {
+  let section = "";
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.startsWith("## ")) section = raw.slice(3).trim();
+    else if (section === "Deferred" && sameCommit(POSTPONED.exec(raw)?.groups.pin ?? "no commit", pin)) return true;
+  }
+  return false;
+}
+
+// A record of the project's own names the commit the project is aligned to, so no alignment is made or moved without one.
+function checkAlignmentRecord(pin) {
+  const decisions = join(ROOT, "docs", "decisions");
+  const records = existsSync(decisions) ? readdirSync(decisions).filter((name) => name.endsWith(".md")) : [];
+  if (!records.some((name) => readFileSync(join(decisions, name), "utf-8").includes(pin.slice(0, 7)))) problems.push(`docs/UPSTREAM.md: aligned at ${pin}, and ${UNRECORDED}`);
+}
+
+// The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, its selftest, the edition tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed.
+function checkAlignmentFreeze(base) {
+  const frozen = [...git("show", `${base}:./${GUIDE}`).matchAll(FROZEN_ROW)].map((row) => row.groups.path);
+  const carried = readFileSync(join(ROOT, "docs", "UPSTREAM.md"), "utf-8").split("## Open").slice(1).join("## Open");
+  const held = `this project's commit ${base.slice(0, 12)}, from which its alignment is held; ${DRIFTED}, and ${REALIGNING}`;
+  for (const row of git("diff", "--relative", "--no-renames", "--name-status", base, "--", ...frozen, ...FROZEN_TOOLS).split("\n")) {
+    const [status, path] = row.split("\t");
+    if (!path || carried.includes(path)) continue;
+    if (status === "A") problems.push(`${path}: was not there at ${held} remove the file, or ${CARRY}`);
+    else problems.push(`${path}: differs from what it was at ${held} put the file back with git checkout ${base.slice(0, 12)} -- ${path}, or ${CARRY}`);
+  }
+}
+
+// Past the horizon a project re-aligns, or its state file postpones the re-alignment in writing; the age is read from history, where no hand can re-date it.
+function checkAlignmentAge(pin, base) {
+  const statePath = join(ROOT, "STATE.md");
+  const age = daysSince(commitDate(base));
+  if (age <= HORIZON_DAYS || (existsSync(statePath) && postpones(readFileSync(statePath, "utf-8"), pin))) return;
+  problems.push(`docs/UPSTREAM.md: aligned at ${pin} for ${age} days, past the ${HORIZON_DAYS}-day horizon; ${OVERDUE} "- Re-alignment past \`${pin}\` is postponed, because" and goes on to the reason, closing with the date as every entry does`);
+}
+
+// Each line of a state file that postpones a re-alignment past another commit than the aligned one, by its number and the commit it names.
+function stalePostponements(text, pin) {
+  return text.split(/\r?\n/).map((raw, index) => [index + 1, POSTPONED.exec(raw)?.groups.pin]).filter(([, named]) => named !== undefined && !sameCommit(named, pin));
+}
+
+// A postponement names the commit the project is aligned to, so one a re-alignment has answered does not outlive it.
+function checkAlignmentPostponed(pin) {
+  const statePath = join(ROOT, "STATE.md");
+  if (!existsSync(statePath)) return;
+  for (const [number, named] of stalePostponements(readFileSync(statePath, "utf-8"), pin)) problems.push(`STATE.md:${number}: postpones the re-alignment past ${named}, and the project is aligned at ${pin}; ${ANSWERED}`);
+}
+
+// A project whose last commit carries its style's records carries the upstream file too, so no hold on its alignment is dropped by deleting the file that states it.
+function checkUpstreamKept() {
+  if (!existsSync(join(ROOT, "docs", "UPSTREAM.md")) && git("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/inherited").trim()) problems.push(`docs/UPSTREAM.md: ${UPSTREAMLESS}`);
+}
+
+// An aligned project is held to its alignment from the commit that made it, by a record of its own that names the commit, by the files the style carries verbatim standing as that commit left them, by the horizon, and by a postponement that names no other commit.
+function checkAlignment(pin) {
+  const base = alignmentBase(pin);
+  if (base === null) return;
+  checkAlignmentRecord(pin);
+  checkAlignmentFreeze(base);
+  checkAlignmentAge(pin, base);
+  checkAlignmentPostponed(pin);
+}
+
 // The upstream file's schema and horizon, where a project carries one.
 function checkUpstream() {
   const path = join(ROOT, "docs", "UPSTREAM.md");
@@ -624,6 +720,7 @@ function checkUpstream() {
     problems.push("docs/UPSTREAM.md: says Nothing open. beside open entries");
   }
   const filePin = alignedPin(text);
+  checkAlignment(filePin);
   entries.forEach((entry, index) => {
     const end = index + 1 < entries.length ? entries[index + 1].index : body.length;
     const chunk = body.slice(entry.index + entry[0].length, end);
@@ -696,6 +793,7 @@ function checkRecordNames() {
 }
 
 checkRecordNames();
+checkUpstreamKept();
 checkUpstream();
 
 // Whether the upstream file aligns this tree at the host's own commit, as an arrow carried inside
