@@ -121,7 +121,7 @@ def shape_child(child: Path, style: str, pin: str, today: str) -> None:
         encoding="utf-8",
     )
     agents = child / "AGENTS.md"
-    lines = agents.read_text(encoding="utf-8").split("\n")
+    lines = agents.read_text(encoding="utf-8", errors="replace").split("\n")
     anchor = next(i for i, line in enumerate(lines) if line.startswith("| [docs/decisions/](docs/decisions/)"))
     lines[anchor + 1:anchor + 1] = [
         f"| [docs/inherited/](docs/inherited/) | {style}'s decision records, carried whole and byte-identical at the pin. Never edited here. |",
@@ -131,11 +131,11 @@ def shape_child(child: Path, style: str, pin: str, today: str) -> None:
     # The map and the README point at records that now live in the inherited folder.
     for rel in ("README.md", "docs/ARCHITECTURE.md"):
         doc = child / rel
-        text = doc.read_text(encoding="utf-8")
+        text = doc.read_text(encoding="utf-8", errors="replace")
         doc.write_text(text.replace("docs/decisions/0", "docs/inherited/0").replace("](decisions/0", "](inherited/0"), encoding="utf-8")
     state = child / "STATE.md"
     state.write_text(
-        state.read_text(encoding="utf-8").replace("- Nothing deferred.", f"- A rehearsed deferral, verified today ({today})", 1),
+        state.read_text(encoding="utf-8", errors="replace").replace("- Nothing deferred.", f"- A rehearsed deferral, verified today ({today})", 1),
         encoding="utf-8",
     )
 
@@ -162,7 +162,7 @@ def strip_demo_inquiry(child: Path, today: str) -> None:
     )
     agents = child / "AGENTS.md"
     kept = [
-        line for line in agents.read_text(encoding="utf-8").split("\n")
+        line for line in agents.read_text(encoding="utf-8", errors="replace").split("\n")
         if not line.startswith(("| [arrows/coinwise/README.md]", "| [docs/arrows/]", "| [docs/reviews/]", "| [docs/screening/]"))
     ]
     kept = [
@@ -171,7 +171,7 @@ def strip_demo_inquiry(child: Path, today: str) -> None:
     ]
     agents.write_text("\n".join(kept), encoding="utf-8")
     readme = child / "README.md"
-    readme.write_text(readme.read_text(encoding="utf-8").replace("([coinwise](arrows/coinwise/))", "(the demo arrow)"), encoding="utf-8")
+    readme.write_text(readme.read_text(encoding="utf-8", errors="replace").replace("([coinwise](arrows/coinwise/))", "(the demo arrow)"), encoding="utf-8")
     (child / "docs/QUESTIONS.md").write_text(
         "# The Questions\n\n"
         "What a rehearsed inquiry is about, bounded to what this child can answer and answered when its one question is.\n\n"
@@ -183,7 +183,7 @@ def strip_demo_inquiry(child: Path, today: str) -> None:
     architecture = child / "docs/ARCHITECTURE.md"
     lines = [
         line.replace("[coinwise](arrows/coinwise.md)", "coinwise")
-        for line in architecture.read_text(encoding="utf-8").split("\n")
+        for line in architecture.read_text(encoding="utf-8", errors="replace").split("\n")
         if not line.startswith(("- A settled claim", "- A superseded claim", "- An arrow manifest", "- A review pass record"))
     ]
     architecture.write_text("\n".join(lines), encoding="utf-8")
@@ -269,12 +269,12 @@ def rehearse_nested(pin: str, workspace: Path) -> list[str]:
     shape_child(child / folder, gates[inner][2], pin, today)
     architecture = child / "docs/ARCHITECTURE.md"
     architecture.write_text(
-        architecture.read_text(encoding="utf-8")
+        architecture.read_text(encoding="utf-8", errors="replace")
         + f"\n```text\nmy_project/\n└── {folder}/    # The client, a project of its own under its own guide\n```\n",
         encoding="utf-8",
     )
     workflow = child / ".github/workflows/ci.yml"
-    workflow.write_text(workflow.read_text(encoding="utf-8").rstrip("\n") + "\n" + kept_job(workflow.read_text(encoding="utf-8"), folder), encoding="utf-8")
+    workflow.write_text(workflow.read_text(encoding="utf-8", errors="replace").rstrip("\n") + "\n" + kept_job(workflow.read_text(encoding="utf-8", errors="replace"), folder), encoding="utf-8")
     build_history(child, ("scripts", f"{folder}/scripts"))
     findings = gate_findings(f"{outer} with {inner} kept inside it", child, gates[outer][0], gates[outer][1], folder)
     return findings + gate_findings(f"{inner} kept inside {outer}", child / folder, gates[inner][0], gates[inner][1])

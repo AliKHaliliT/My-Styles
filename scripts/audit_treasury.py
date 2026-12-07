@@ -108,7 +108,7 @@ def splice_candidates(text: str) -> list[tuple[int, str]]:
 def advise_splices(advice: list[str]) -> None:
     """A colon opening a lowercase clause in a treasury record main does not hold yet, advised and never gated."""
     for rel in unlanded_records():
-        for number, clause in splice_candidates((ROOT / rel).read_text(encoding="utf-8")):
+        for number, clause in splice_candidates((ROOT / rel).read_text(encoding="utf-8", errors="replace")):
             advice.append(
                 f"{rel}:{number}: the colon after {clause!r} opens a lowercase clause;"
                 " a list, a quote or a label keeps its colon, and a spliced clause becomes two sentences"
@@ -146,7 +146,7 @@ def shared_names(treasury: Path) -> dict[str, list[str]]:
     """Every name that two or more studies carry in bold, with the studies that hold it."""
     holders: dict[str, set[str]] = {}
     for path in findings_files(treasury):
-        for name in bold_names(path.read_text(encoding="utf-8")):
+        for name in bold_names(path.read_text(encoding="utf-8", errors="replace")):
             holders.setdefault(name, set()).add(path.parent.name[:4])
     return {name: sorted(studies) for name, studies in holders.items() if len(studies) > 1}
 
@@ -219,7 +219,7 @@ def run(treasury: Path) -> tuple[list[str], list[str], int]:
     if not index.exists():
         return [f"{INDEX_REL} is missing; the treasury indexes every name its studies share"], advice, len(shared)
     problems: list[str] = []
-    check_index(index_rows(index.read_text(encoding="utf-8")), shared, problems)
+    check_index(index_rows(index.read_text(encoding="utf-8", errors="replace")), shared, problems)
     return problems, advice, len(shared)
 
 

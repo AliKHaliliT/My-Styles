@@ -293,6 +293,51 @@ function proveDeclaredDashes() {
   }
 }
 
+// What the proof of the byte rule plants for one run: a document a check reads itself, with the byte on its fourth
+// line, and five files the rule leaves alone, one that is no text, one the attributes file declares generated, one in
+// the inherited folder, one in a project kept inside this one, which that project's own audit reads, and one git
+// tracks and the tree no longer holds.
+const FOREIGN = Buffer.concat([Buffer.from("A line with the byte "), Buffer.from([0xe9]), Buffer.from(" in it, saved in a one-byte encoding.\n")]);
+const FOREIGN_BYTE = "holds a byte that is no UTF-8; a tracked text file is UTF-8, so save the file again as UTF-8, or declare it linguist-generated in .gitattributes where a machine wrote it and the tree keeps it as written";
+const BYTE_DOCUMENT = "docs/PLANTED-BYTES.md";
+const BYTE_DECLARED = "docs/PLANTED-DECLARED-BYTES.md";
+const BYTE_GONE = "planted-gone.txt";
+const BYTE_PLANTS = [
+  [BYTE_DOCUMENT, Buffer.concat([Buffer.from("# Planted\n\nA line.\n"), FOREIGN, Buffer.from("A last line.\n")])],
+  [BYTE_DECLARED, FOREIGN],
+  ["planted-bytes.bin", Buffer.concat([Buffer.from([0]), FOREIGN])],
+  ["docs/inherited/0001-planted-bytes.md", Buffer.concat([Buffer.from("# 0001. Planted\n\n"), FOREIGN])],
+  ["planted-kept/AGENTS.md", Buffer.from("# Planted guide\n")],
+  ["planted-kept/notes.txt", FOREIGN],
+  [BYTE_GONE, FOREIGN],
+];
+
+/** A tracked document holding a byte outside UTF-8 is named by its file and line while the run reads on to the document's other finding, and a file that is no text, a declared one, an inherited one, one in a project kept inside this one and one the tree no longer holds are named for no byte; every plant and the declaration leave. */
+function proveForeignBytes() {
+  const attributes = join(ROOT, ".gitattributes");
+  const original = existsSync(attributes) ? readFileSync(attributes) : null;
+  try {
+    writeFileSync(attributes, Buffer.concat([original ?? Buffer.alloc(0), Buffer.from(`\n${BYTE_DECLARED} linguist-generated\n`)]));
+    for (const [rel, bytes] of BYTE_PLANTS) {
+      plant(rel, bytes);
+      track(rel);
+    }
+    unlinkSync(join(ROOT, BYTE_GONE));
+    const lines = findings();
+    expect(lines, `${BYTE_DOCUMENT}:4: ${FOREIGN_BYTE}`, "a tracked document holding a byte outside UTF-8");
+    expect(lines, `${BYTE_DOCUMENT}: not registered in the AGENTS.md index`, "the same document, read past its byte");
+    const named = lines.filter((line) => line.includes(FOREIGN_BYTE)).map((line) => line.split(":")[0]).sort();
+    if (JSON.stringify(named) !== JSON.stringify([BYTE_DOCUMENT])) wrong(`the byte rule named ${JSON.stringify(named)}, where one document alone holds a byte it judges`);
+  } finally {
+    for (const [rel] of BYTE_PLANTS) {
+      untrack(rel);
+      unplant(rel);
+    }
+    if (original === null) rmSync(attributes, { force: true });
+    else writeFileSync(attributes, original);
+  }
+}
+
 // The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
 // are the ones at the repository's top and never the project's own. Each folder beside the audit's own is a
 // project kept inside that project. The workflows name five of them in the ways a step can and brush past the rest.
@@ -1274,7 +1319,7 @@ function proveRefusedIndex() {
   const scratch = mkdtempSync(join(tmpdir(), "planted-index-"));
   process.env.GIT_INDEX_FILE = join(scratch, "absent", "index");
   try {
-    for (const proof of [proveTrackedPlants, proveOwnedCitationLine, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveOverlayGuide, proveSpellingReach]) {
+    for (const proof of [proveTrackedPlants, proveOwnedCitationLine, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveOverlayGuide, proveSpellingReach]) {
       if (!stopsOrSkips(proof)) wrong(`${proof.name} judged a plant the index never held`);
     }
   } finally {
@@ -1462,5 +1507,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));

@@ -403,7 +403,7 @@ def check_record_names(problems: list[str], root: Path) -> None:
 def aligned_at_host(root: Path) -> bool:
     """Whether the upstream file aligns this tree at the host's own commit, as an arrow carried inside its style's repository is."""
     upstream = root / "docs/UPSTREAM.md"
-    return upstream.exists() and HOST_OWN_COMMIT in upstream.read_text(encoding="utf-8")
+    return upstream.exists() and HOST_OWN_COMMIT in upstream.read_text(encoding="utf-8", errors="replace")
 
 
 def check_dispositions(problems: list[str], root: Path) -> None:
@@ -413,7 +413,7 @@ def check_dispositions(problems: list[str], root: Path) -> None:
         return
     cited: set[str] = set()
     for record in (root / "docs/decisions").glob("*.md"):
-        cited.update(INHERITED_CITATION.findall(record.read_text(encoding="utf-8")))
+        cited.update(INHERITED_CITATION.findall(record.read_text(encoding="utf-8", errors="replace")))
     uncited = [p for p in sorted(inherited.glob("*.md")) if RECORD_NAME.match(p.name) and p.name[:4] not in cited]
     if not uncited:
         return
@@ -443,9 +443,9 @@ def check_template_copies(problems: list[str], root: Path) -> None:
     decisions = root / "docs/decisions"
     if not inherited.is_dir() or not decisions.is_dir():
         return
-    bodies = {record_body(p.read_text(encoding="utf-8")): p.name for p in inherited.glob("*.md")}
+    bodies = {record_body(p.read_text(encoding="utf-8", errors="replace")): p.name for p in inherited.glob("*.md")}
     for own in sorted(decisions.glob("*.md")):
-        twin = bodies.get(record_body(own.read_text(encoding="utf-8")))
+        twin = bodies.get(record_body(own.read_text(encoding="utf-8", errors="replace")))
         if twin is not None:
             problems.append(
                 f"docs/decisions/{own.name}: is the template's record docs/inherited/{twin} under this project's number;"
@@ -567,7 +567,7 @@ def advise_splices(advice: list[str], root: Path) -> None:
     if root != ROOT:
         return
     for rel in unlanded_records():
-        for number, clause in splice_candidates((root / rel).read_text(encoding="utf-8")):
+        for number, clause in splice_candidates((root / rel).read_text(encoding="utf-8", errors="replace")):
             advice.append(
                 f"{rel}:{number}: the colon after {clause!r} opens a lowercase clause;"
                 " a list, a quote or a label keeps its colon, and a spliced clause becomes two sentences"
@@ -702,7 +702,7 @@ def index_rows(agents: str) -> str:
 
 def check_living(problems: list[str], root: Path) -> None:
     """Budgets, presence, index registration, and the STATE schema."""
-    agents = (root / "AGENTS.md").read_text(encoding="utf-8") if (root / "AGENTS.md").exists() else ""
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8", errors="replace") if (root / "AGENTS.md").exists() else ""
     rows = index_rows(agents)
     check_living_documents(problems, root, rows)
     check_state(problems, root)
@@ -730,7 +730,7 @@ def check_living_documents(problems: list[str], root: Path, rows: str) -> None:
         if not path.exists():
             problems.append(f"{rel}: missing living document")
             continue
-        words = prose_words(path.read_text(encoding="utf-8"))
+        words = prose_words(path.read_text(encoding="utf-8", errors="replace"))
         if rel not in UNBUDGETED and words > BUDGET_WORDS:
             problems.append(f"{rel}: {words} words of prose, budget is {BUDGET_WORDS}")
         # The manifests are registered as a folder, one row covering the set.
@@ -745,7 +745,7 @@ def check_state(problems: list[str], root: Path) -> None:
     if not state.exists():
         return
     binding = first_commit(STATE_AGE_SCOPE, "scripts/audit_inquiry.py") if root == ROOT else None
-    check_state_text(problems, state.read_text(encoding="utf-8"), binding, datetime.now(UTC).date())
+    check_state_text(problems, state.read_text(encoding="utf-8", errors="replace"), binding, datetime.now(UTC).date())
 
 
 def check_state_text(problems: list[str], text: str, binding: str | None, today: date) -> None:
@@ -872,7 +872,7 @@ def asked_questions(root: Path) -> list[int]:
     path = root / QUESTIONS_FILE
     if not path.exists():
         return []
-    return [int(m.group(1)) for m in QUESTION_HEADING.finditer(path.read_text(encoding="utf-8"))]
+    return [int(m.group(1)) for m in QUESTION_HEADING.finditer(path.read_text(encoding="utf-8", errors="replace"))]
 
 
 def question_sections(text: str) -> list[tuple[int, str]]:
@@ -900,7 +900,7 @@ def check_questions(problems: list[str], root: Path) -> None:
     path = root / QUESTIONS_FILE
     if not path.exists():
         return
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="replace")
     opening: list[str] = []
     for line in text.split("\n")[1:]:
         if line.startswith("#"):
@@ -937,7 +937,7 @@ def check_question_homes(problems: list[str], root: Path, linked: set[str]) -> N
     if not claims.is_dir():
         return
     for path in sorted(claims.glob("*.md")):
-        lines = path.read_text(encoding="utf-8").split("\n")
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
         if any(line.startswith("Status: Superseded") for line in lines) or path.name[:4] in linked:
             continue
         problems.append(f"docs/claims/{path.name}: is linked from no question in {QUESTIONS_FILE}; every standing claim serves a question, so that question's section links it")
@@ -962,7 +962,7 @@ def check_records(problems: list[str], root: Path) -> None:
             if number in numbers:
                 problems.append(f"{folder}/: {numbers[number]} and {path.name} share the number {number}; {advice}")
             numbers[number] = path.name
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8", errors="replace")
             lines = text.split("\n")
             if not any(status.match(l) for l in lines):
                 problems.append(f"{rel}: no legal Status line")
@@ -1088,7 +1088,7 @@ def advise_dense_paragraphs(advice: list[str], rel: str, text: str) -> None:
 
 def record_title(record: Path) -> str | None:
     """The title a record's heading states, after its number, or None where the heading is not in the form."""
-    first = record.read_text(encoding="utf-8").split("\n", 1)[0].strip()
+    first = record.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0].strip()
     if not first.startswith("# ") or ". " not in first:
         return None
     return first.split(". ", 1)[1].strip()
@@ -1114,9 +1114,9 @@ def check_references(problems: list[str], root: Path) -> None:
         path = root / rel
         if not path.exists():
             continue
-        check_record_citations(problems, rel, path, path.read_text(encoding="utf-8"))
+        check_record_citations(problems, rel, path, path.read_text(encoding="utf-8", errors="replace"))
         flag_dead_links(problems, rel, path, root)
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
             for token in PATH_TOKEN.findall(line):
                 if claims_to_be_path(token, root) and not (root / repo_relative(token).rstrip("/")).exists() and not ignored(token, root):
                     problems.append(f"{rel}:{line_no}: names `{token}`, which does not exist")
@@ -1124,7 +1124,7 @@ def check_references(problems: list[str], root: Path) -> None:
 
 def relative_links(path: Path) -> list[tuple[int, str, str]]:
     """Every relative link in the file as its line, its target and the target without its anchor; a link inside a code span is a form, not a claim."""
-    prose = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), path.read_text(encoding="utf-8"))
+    prose = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), path.read_text(encoding="utf-8", errors="replace"))
     found: list[tuple[int, str, str]] = []
     for line_no, line in enumerate(prose.split("\n"), 1):
         for target in LINK.findall(line):
@@ -1193,6 +1193,39 @@ def check_invisible(problems: list[str], root: Path) -> None:
             problems.append(f"{rel}:{line}: carries U+{ord(hit.group()):04X}, an invisible character; a tracked file carries nothing a reader cannot see")
 
 
+# The words of the finding for a tracked text file that holds a byte outside UTF-8, which the proof of the rule reads back.
+FOREIGN_BYTE = (
+    "holds a byte that is no UTF-8; a tracked text file is UTF-8, so save the file again as UTF-8, or declare it"
+    " linguist-generated in .gitattributes where a machine wrote it and the tree keeps it as written"
+)
+
+
+def foreign_line(data: bytes) -> int:
+    """The line of the first byte outside UTF-8 in a file's bytes, or zero when every byte is UTF-8."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return data.count(b"\n", 0, error.start) + 1
+    return 0
+
+
+def check_encoding(problems: list[str], root: Path) -> None:
+    """Every tracked text file is UTF-8, because every check reads a file's text as UTF-8 and a byte outside it reaches each reader as something its writer never wrote; a generated file is kept as written."""
+    if root != ROOT:
+        return
+    declared = declared_generated()
+    for rel in tracked_files():
+        path = ROOT / rel
+        if rel.startswith(("arrows/", "docs/inherited/")) or rel in declared or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            continue
+        line = foreign_line(data)
+        if line:
+            problems.append(f"{rel}:{line}: {FOREIGN_BYTE}")
+
+
 def invariant_rows(text: str) -> list[tuple[int, list[str]]] | None:
     """Every row of the ledger's table after its header, as the line number and its cells, or None without the header."""
     lines = text.split("\n")
@@ -1241,7 +1274,7 @@ def check_invariants(problems: list[str], advice: list[str], root: Path) -> None
     ledger = root / "docs/INVARIANTS.md"
     if not ledger.exists():
         return
-    rows = invariant_rows(ledger.read_text(encoding="utf-8"))
+    rows = invariant_rows(ledger.read_text(encoding="utf-8", errors="replace"))
     if rows is None:
         problems.append(f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}")
         return
@@ -1267,7 +1300,7 @@ def check_upstream(problems: list[str], root: Path) -> None:
     path = root / "docs/UPSTREAM.md"
     if not path.exists():
         return
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="replace")
     if not UPSTREAM_ALIGNED.search(text):
         problems.append("docs/UPSTREAM.md: no Aligned line naming the template and the commit the project is aligned to")
     if "## Open" not in text:
@@ -1337,7 +1370,7 @@ def check_rooms(problems: list[str], root: Path) -> None:
     named: set[str] = set()
     for rel in ("docs/ARCHITECTURE.md", "docs/BASELINE.md"):
         if (root / rel).exists():
-            text = (root / rel).read_text(encoding="utf-8")
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
             named.update(HOUSED.findall(text))
             for match in PATH_TOKEN.finditer(text):
                 named.update(seg for seg in match.group(1).removeprefix("./").split("/") if seg)
@@ -1359,7 +1392,7 @@ WORKING_TREE_DIRS = (".worktrees/", ".claude/worktrees/")
 def check_ignored_working_trees(problems: list[str], root: Path) -> None:
     """The ignore file names every directory a second working tree may occupy."""
     ignore = root / ".gitignore"
-    lines = [line.strip() for line in ignore.read_text(encoding="utf-8").splitlines()] if ignore.exists() else []
+    lines = [line.strip() for line in ignore.read_text(encoding="utf-8", errors="replace").splitlines()] if ignore.exists() else []
     missing = [directory for directory in WORKING_TREE_DIRS if directory not in lines]
     if missing:
         problems.append(
@@ -1395,7 +1428,7 @@ def check_action_pins(problems: list[str], root: Path) -> None:
         return
     for path in workflow_files(root):
         rel = path.relative_to(root).as_posix()
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
             match = USES_LINE.match(line)
             if match is None:
                 continue
@@ -1514,7 +1547,7 @@ def check_figures(problems: list[str], root: Path) -> None:
     """
     seen: dict[tuple[str, str], tuple[str, str]] = {}
     for path in sorted((root / "docs/claims").glob("*.md")) if (root / "docs/claims").exists() else []:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         pins = [pin for _, pin in PIN.findall(text)]
         for name, value in FIGURE.findall(text):
             for pin in pins:
@@ -1550,7 +1583,7 @@ def check_reviews(problems: list[str], root: Path) -> None:
     asked = asked_questions(root)
     for path in sorted(folder.glob("*.md")):
         rel = f"docs/reviews/{path.name}"
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if not any(line.startswith("Date: ") for line in text.split("\n")):
             problems.append(f"{rel}: no Date line")
         for heading in REVIEW_SECTIONS:
@@ -1619,7 +1652,7 @@ def check_review_screening(problems: list[str], rel: str, path: Path, boundary_t
     if target.parent.name != "screening":
         problems.append(f"{rel}: the screening log {screening.group(2)} lives outside docs/screening/, the one folder that holds one")
     flow = FLOW.search(boundary_text)
-    rows = LOG_ROW.findall(target.read_text(encoding="utf-8"))
+    rows = LOG_ROW.findall(target.read_text(encoding="utf-8", errors="replace"))
     passed = sum(1 for stage, _, _, decision, _ in rows if stage == "abstract" and decision in ("included", "unsure"))
     if flow is not None and rows and passed != int(flow.group(2)):
         problems.append(f"{rel}: the funnel says screened {flow.group(2)} but the log passes {passed} record(s) at the abstract stage")
@@ -1636,7 +1669,7 @@ def check_screening_logs(problems: list[str], root: Path) -> None:
         rel = f"docs/screening/{path.name}"
         if not bound_from_arrival(added.get(rel), arrival):
             continue
-        log = path.read_text(encoding="utf-8")
+        log = path.read_text(encoding="utf-8", errors="replace")
         if LOG_HEADER not in log:
             problems.append(f"{rel}: a screening log opens its table with {LOG_HEADER}")
         rows = LOG_ROW.findall(log)
@@ -1771,7 +1804,7 @@ def check_review_extension(problems: list[str], rel: str, path: Path, slice_text
         prior = path.parent / target.split("#", 1)[0]
         if not prior.exists():
             continue
-        ran = record_date(prior.read_text(encoding="utf-8"))
+        ran = record_date(prior.read_text(encoding="utf-8", errors="replace"))
         if start >= ran:
             problems.append(f"{rel}: extends from {start.isoformat()}, on or after {ran.isoformat()}, the day the prior pass ran; a later pass overlaps the one it extends by the index's lag")
 
@@ -1814,7 +1847,7 @@ def standings(root: Path) -> tuple[dict[str, tuple[str, date | None]], str | Non
     bib = root / "docs/BIBLIOGRAPHY.md"
     if not bib.exists():
         return {}, None
-    text = bib.read_text(encoding="utf-8")
+    text = bib.read_text(encoding="utf-8", errors="replace")
     found: dict[str, tuple[str, date | None]] = {}
     for key, entry in bibliography_entries(text):
         match = STANDING.search(entry)
@@ -1835,7 +1868,7 @@ def check_bibliography(problems: list[str], root: Path) -> None:
     bib = root / "docs/BIBLIOGRAPHY.md"
     if not bib.exists():
         return
-    text = bib.read_text(encoding="utf-8")
+    text = bib.read_text(encoding="utf-8", errors="replace")
     for number, line in enumerate(text.split("\n"), 1):
         if line.startswith("- ") and not BIB_ENTRY.match(line):
             problems.append(
@@ -1876,7 +1909,7 @@ def advise_standing(advice: list[str], root: Path) -> None:
     if not (root / "docs/claims").exists():
         return
     for path in sorted((root / "docs/claims").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if "Status: Supported" not in text.split("\n"):
             continue
         threats = set(CITE_KEY.findall(prose_only(section_body(text, "## Threats"))))
@@ -1901,12 +1934,12 @@ def check_citations(problems: list[str], root: Path) -> None:
     bib = root / "docs/BIBLIOGRAPHY.md"
     keys = set()
     if bib.exists():
-        for line in bib.read_text(encoding="utf-8").split("\n"):
+        for line in bib.read_text(encoding="utf-8", errors="replace").split("\n"):
             entry = BIB_ENTRY.match(line)
             if entry:
                 keys.add(entry.group(1))
     for path in citing_documents(root):
-        for cited in CITE_KEY.findall(prose_only(path.read_text(encoding="utf-8"))):
+        for cited in CITE_KEY.findall(prose_only(path.read_text(encoding="utf-8", errors="replace"))):
             if cited not in keys:
                 problems.append(f"{path.relative_to(root)}: cited key [{cited}] not in the bibliography")
 
@@ -1928,7 +1961,7 @@ def check_key_form(problems: list[str], root: Path) -> None:
         rel = path.relative_to(root).as_posix()
         if is_record(rel) and not bound_from_arrival(added.get(rel), arrival):
             continue
-        for shaped in dict.fromkeys(KEY_SHAPED.findall(prose_only(path.read_text(encoding="utf-8")))):
+        for shaped in dict.fromkeys(KEY_SHAPED.findall(prose_only(path.read_text(encoding="utf-8", errors="replace")))):
             if not re.fullmatch(KEY_FORM, shaped):
                 problems.append(
                     f"{rel}: [{shaped}] reads as a key and is outside the form, so no check resolves it; write the key the"
@@ -1952,7 +1985,7 @@ def latest_depths(root: Path) -> dict[str, tuple[str, str]]:
     """Each key's depth in the latest pass that names it, with that pass's path, the latest by Date line and then by filename."""
     latest: dict[str, tuple[date, str, str]] = {}
     for path in sorted((root / "docs/reviews").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         when = record_date(text)
         for key, depth in depth_marks(section_body(text, "## Found")):
             if key not in latest or latest[key][0] <= when:
@@ -1970,7 +2003,7 @@ def advise_shallow_reads(advice: list[str], root: Path) -> None:
         return
     depths = latest_depths(root)
     for path in sorted((root / "docs/claims").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if "Status: Supported" not in text.split("\n"):
             continue
         threats = set(CITE_KEY.findall(prose_only(section_body(text, "## Threats"))))
@@ -2044,7 +2077,7 @@ def check_manifest_style(problems: list[str], root: Path, name: str) -> None:
 def check_manifest_serves(problems: list[str], root: Path, name: str) -> None:
     """A manifest's Serves line names the question the arrow serves by number, and the questions file asks it."""
     serves: list[str] = []
-    for line in (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8").split("\n"):
+    for line in (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8", errors="replace").split("\n"):
         if line.startswith("- **Serves**") or (serves and line.startswith("  ")):
             serves.append(line)
         elif serves:
@@ -2063,10 +2096,10 @@ def check_manifest_currency(problems: list[str], root: Path, name: str) -> None:
     claim still standing that pins the arrow is linked, no superseded claim is, and every
     verification it records names a claim that is current here.
     """
-    manifest = (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8")
+    manifest = (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8", errors="replace")
     current: set[str] = set()
     for path in sorted((root / "docs/claims").glob("*.md")) if (root / "docs/claims").exists() else []:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if not any(arrow == name for arrow, _ in PIN.findall(text)):
             continue
         superseded = any(l.startswith("Status: Superseded by") for l in text.split("\n"))
@@ -2100,7 +2133,7 @@ def arrow_style(root: Path, name: str) -> str | None:
     manifest = root / "docs/arrows" / f"{name}.md"
     if not manifest.exists():
         return None
-    match = STYLE_LINE.search(manifest.read_text(encoding="utf-8"))
+    match = STYLE_LINE.search(manifest.read_text(encoding="utf-8", errors="replace"))
     return match.group(1).strip() if match else None
 
 
@@ -2115,7 +2148,7 @@ def verifications(root: Path, arrow: str) -> dict[str, str]:
     found: dict[str, str] = {}
     if not manifest.exists():
         return found
-    for line in manifest.read_text(encoding="utf-8").split("\n"):
+    for line in manifest.read_text(encoding="utf-8", errors="replace").split("\n"):
         if line.startswith("- **Verified**:"):
             for number, pin in VERIFIED.findall(line):
                 found[number] = pin
@@ -2130,7 +2163,7 @@ def check_pins(problems: list[str], advice: list[str], root: Path) -> None:
     """
     for path in sorted((root / "docs/claims").glob("*.md")):
         rel = f"docs/claims/{path.name}"
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         number = path.name[:4]
         # A claim whose status already says it is not current, Stale or Superseded,
         # leaves the movement advisory nothing to prompt, so only claims still
@@ -2241,11 +2274,11 @@ def recorded_lines(root: Path) -> list[tuple[str, str]]:
     """Every Recorded line the audit holds, the first of each claim and each one in a pass record's Boundary, with its record."""
     found: list[tuple[str, str]] = []
     for path in sorted((root / "docs/claims").glob("*.md")):
-        match = RECORDED.search(path.read_text(encoding="utf-8"))
+        match = RECORDED.search(path.read_text(encoding="utf-8", errors="replace"))
         if match:
             found.append((f"docs/claims/{path.name}", match.group(1)))
     for path in sorted((root / "docs/reviews").glob("*.md")):
-        for recorded in RECORDED.findall(section_body(path.read_text(encoding="utf-8"), "## Boundary")):
+        for recorded in RECORDED.findall(section_body(path.read_text(encoding="utf-8", errors="replace"), "## Boundary")):
             found.append((f"docs/reviews/{path.name}", recorded))
     return found
 
@@ -2303,7 +2336,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     advice: list[str] = []
     for rel in living_documents(root):
         if (root / rel).exists():
-            advise_dense_paragraphs(advice, rel, (root / rel).read_text(encoding="utf-8"))
+            advise_dense_paragraphs(advice, rel, (root / rel).read_text(encoding="utf-8", errors="replace"))
     advise_vocabulary(advice, root)
     advise_splices(advice, root)
     check_living(problems, root)
@@ -2322,6 +2355,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_template_copies(problems, root)
     check_em_dashes(problems, root)
     check_invisible(problems, root)
+    check_encoding(problems, root)
     check_bare_citations(problems, root)
     check_record_immutability(problems, root)
     check_figures(problems, root)
@@ -3174,6 +3208,61 @@ def prove_owned_citation_line() -> int:
         target.unlink()
 
 
+# What the proof of the byte rule plants for one run: a document a check reads itself, with the byte on its fourth
+# line, and five files the rule leaves alone, one that is no text, one the attributes file declares generated, one in
+# the inherited folder, one in an arrow, which the arrow's own audit reads, and one git tracks and the tree no longer
+# holds.
+FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
+BYTE_DOCUMENT, BYTE_DECLARED, BYTE_GONE = "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "planted-gone.txt"
+BYTE_PLANTS = {
+    BYTE_DOCUMENT: b"# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
+    BYTE_DECLARED: FOREIGN,
+    "planted-bytes.bin": b"\0" + FOREIGN,
+    "docs/inherited/0001-planted-bytes.md": b"# 0001. Planted\n\n" + FOREIGN,
+    "arrows/planted-bytes/notes.txt": FOREIGN,
+    BYTE_GONE: FOREIGN,
+}
+
+
+def sweep_plant(rel: str) -> None:
+    """Take one planted path out of the index and the tree, with every folder it emptied below the root."""
+    untrack(rel)
+    folder = (ROOT / rel).parent
+    (ROOT / rel).unlink(missing_ok=True)
+    while folder != ROOT and folder.exists() and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
+
+
+def prove_foreign_bytes() -> int:
+    """A tracked document holding a byte outside UTF-8 is named by its file and line while the run reads on to the document's other finding, and a file that is no text, a declared one, an inherited one, an arrow's and one the tree no longer holds are named for no byte; every plant and the declaration leave."""
+    attributes = ROOT / ".gitattributes"
+    original = attributes.read_bytes() if attributes.exists() else None
+    failures = 0
+    try:
+        attributes.write_bytes((original or b"") + f"\n{BYTE_DECLARED} linguist-generated\n".encode())
+        for rel, data in BYTE_PLANTS.items():
+            (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / rel).write_bytes(data)
+            track(rel)
+        (ROOT / BYTE_GONE).unlink()
+        problems, _ = run(ROOT)
+        for needle in (f"{BYTE_DOCUMENT}:4: {FOREIGN_BYTE}", f"{BYTE_DOCUMENT}: not registered in the AGENTS.md index"):
+            if not any(needle in p for p in problems):
+                failures += broken(f"a tracked document holding a byte outside UTF-8 did not raise {needle!r}")
+        named = sorted(p.split(":", 1)[0] for p in problems if FOREIGN_BYTE in p)
+        if named != [BYTE_DOCUMENT]:
+            failures += broken(f"the byte rule named {named}, where one document alone holds a byte it judges")
+    finally:
+        for rel in BYTE_PLANTS:
+            sweep_plant(rel)
+        if original is None:
+            attributes.unlink(missing_ok=True)
+        else:
+            attributes.write_bytes(original)
+    return failures
+
+
 def prove_declared_dashes() -> int:
     """A tracked file over the budget, carrying an invisible character and a banned word, that the attributes file declares linguist-generated raises nothing and is advised nothing, and the file and the declaration both leave."""
     attributes = ROOT / ".gitattributes"
@@ -3645,7 +3734,7 @@ def prove_immutability() -> int:
     record = next(
         (
             p for p in sorted((ROOT / "docs/decisions").glob("*.md"))
-            if "\nStatus: Accepted\n" in p.read_text(encoding="utf-8")
+            if "\nStatus: Accepted\n" in p.read_text(encoding="utf-8", errors="replace")
         ),
         None,
     )
@@ -3673,7 +3762,7 @@ def prove_immutability() -> int:
 def prove_bullet_edit() -> int:
     """One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header."""
     for record in sorted((ROOT / "docs/decisions").glob("*.md")):
-        text = record.read_text(encoding="utf-8")
+        text = record.read_text(encoding="utf-8", errors="replace")
         bullet = next((line for line in text.splitlines() if line.startswith("- ")), None)
         if "\nStatus: Accepted\n" not in text or bullet is None:
             continue
@@ -4054,7 +4143,7 @@ def record_with_link(folders: tuple[str, ...]) -> tuple[Path, str] | None:
         for record in sorted((ROOT / folder).glob("*.md")):
             if f"{folder}/{record.name}" not in tracked:
                 continue
-            target = body_link(record.read_text(encoding="utf-8"))
+            target = body_link(record.read_text(encoding="utf-8", errors="replace"))
             if target is not None:
                 return record, target
     return None
@@ -4381,6 +4470,7 @@ INDEX_PROOFS = (
     prove_owned_citation_line,
     prove_record_dashes,
     prove_declared_dashes,
+    prove_foreign_bytes,
     prove_inherited_record,
     prove_spelling_reach,
 )
@@ -4823,6 +4913,7 @@ def selftest() -> int:
         prove_owned_citation_line,
         prove_record_dashes,
         prove_declared_dashes,
+        prove_foreign_bytes,
         prove_inherited_record,
         prove_upstream_plants,
         prove_workflow_names,

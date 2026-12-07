@@ -29,11 +29,14 @@ workflow. Run with --selftest to see that rule fire against a planted tag.
 
 The fourth duty is the family's own tools, each a single file run as a
 command on machines whose own text encoding is not UTF-8. A tool names UTF-8
-wherever it runs a program and reads its text, and makes its own output UTF-8
-before it prints, so a character the machine's encoding lacks stops neither
-the reading nor the printing. The rule reads each tool's syntax tree, because
-the linter's rule for an unnamed encoding sees a file opened and not a program
-run, and --selftest plants a tool that breaks each part of it.
+wherever it runs a program and reads its text and wherever it reads a file's
+text, says in both places that a byte outside UTF-8 is replaced, and makes its
+own output UTF-8 before it prints, so neither a character the machine's
+encoding lacks nor a byte that is no UTF-8 stops the reading or the printing.
+The rule reads each tool's syntax tree, because the linter's rule for an
+unnamed encoding sees a file opened and not a program run and asks nothing
+about a byte outside the encoding, and --selftest plants a tool that breaks
+each part of it.
 """
 
 import ast
@@ -301,7 +304,7 @@ def check_blocks(problems: list[str]) -> None:
         for rel in files:
             path = ROOT / rel
             try:
-                block = cut(path.read_text(encoding="utf-8"), start, end)
+                block = cut(path.read_text(encoding="utf-8", errors="replace"), start, end)
             except FileNotFoundError:
                 problems.append(f"{name}: {rel} is missing")
                 continue
@@ -322,7 +325,7 @@ def check_carries(problems: list[str]) -> None:
         for rel in (original, copy):
             path = ROOT / rel
             try:
-                texts[rel] = cut(path.read_text(encoding="utf-8"), start, end).replace("\r\n", "\n")
+                texts[rel] = cut(path.read_text(encoding="utf-8", errors="replace"), start, end).replace("\r\n", "\n")
             except FileNotFoundError:
                 problems.append(f"carried {name}: {rel} is missing")
             except ValueError:
@@ -344,8 +347,8 @@ def check_carried_trees(problems: list[str]) -> None:
                     f"carried {name}: {copy_dir}/{path.name} is missing;"
                     f" the copy must hold every record of {original_dir}"
                 )
-            elif twin.read_text(encoding="utf-8").replace("\r\n", "\n") != path.read_text(
-                encoding="utf-8"
+            elif twin.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n") != path.read_text(
+                encoding="utf-8", errors="replace"
             ).replace("\r\n", "\n"):
                 problems.append(
                     f"carried {name}: {copy_dir}/{path.name} does not match its original;"
@@ -380,7 +383,7 @@ def check_action_pins(problems: list[str], root: Path) -> None:
     """Every action a workflow uses from another repository is pinned to a commit, with its version named beside it."""
     for path in workflow_files(root):
         rel = path.relative_to(root).as_posix()
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
             match = USES_LINE.match(line)
             if match is None:
                 continue
@@ -427,7 +430,7 @@ def check_landing(problems: list[str], root: Path) -> None:
     if not readme.exists():
         problems.append("README.md: the family has no landing page")
         return
-    page = readme.read_text(encoding="utf-8")
+    page = readme.read_text(encoding="utf-8", errors="replace")
     for name in [*seat_folders(root), "treasury"]:
         if f"]({name}/)" not in page:
             problems.append(f"README.md: does not link {name}/; the landing page names every seat folder and the treasury")
@@ -499,6 +502,17 @@ def unnamed_readers(tree: ast.Module) -> list[int]:
     return lines
 
 
+def strict_readers(tree: ast.Module) -> list[int]:
+    """The line of every call that reads a file's text without saying that it reads UTF-8 and replaces a byte outside it."""
+    lines = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "read_text":
+            said = {keyword.arg: keyword.value.value for keyword in node.keywords if isinstance(keyword.value, ast.Constant)}
+            if (said.get("encoding"), said.get("errors")) != ("utf-8", "replace"):
+                lines.append(node.lineno)
+    return lines
+
+
 def speaks_first(entry: ast.FunctionDef) -> bool:
     """Whether a tool's entry calls speak_utf8 before any other statement, its docstring apart."""
     body = entry.body[1:] if ast.get_docstring(entry) is not None else entry.body
@@ -509,17 +523,21 @@ def speaks_first(entry: ast.FunctionDef) -> bool:
 
 
 def check_tools(problems: list[str], root: Path, tools: list[str]) -> None:
-    """Every tool names UTF-8 where it runs a program and reads its text, and makes its output UTF-8 before it prints, by this file's own function."""
-    own = function_named(ast.parse(Path(__file__).read_text(encoding="utf-8")), "speak_utf8")
+    """Every tool names UTF-8 and replace where it runs a program and reads its text and where it reads a file's text, and makes its output UTF-8 before it prints, by this file's own function."""
+    own = function_named(ast.parse(Path(__file__).read_text(encoding="utf-8", errors="replace")), "speak_utf8")
     for rel in tools:
         path = root / rel
         if not path.is_file():
             problems.append(f"{rel}: named as a tool of the family, and missing")
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
         problems.extend(
             f"{rel}:{line}: runs a program and reads its text in the machine's own encoding or stops on a byte outside UTF-8; name both on the call, encoding utf-8 and errors replace"
             for line in unnamed_readers(tree)
+        )
+        problems.extend(
+            f"{rel}:{line}: reads a file's text in the machine's own encoding or stops on a byte outside UTF-8; name both on the call, encoding utf-8 and errors replace"
+            for line in strict_readers(tree)
         )
         speaker, entry = function_named(tree, "speak_utf8"), function_named(tree, "main")
         if speaker is None or own is None or ast.dump(speaker) != ast.dump(own):
@@ -529,17 +547,21 @@ def check_tools(problems: list[str], root: Path, tools: list[str]) -> None:
 
 
 def prove_tools() -> int:
-    """A legal tool raises nothing, and a reader that does not say UTF-8 and replace, a speak_utf8 that is changed or gone, an entry that prints first and a tool that is missing each raise their finding."""
-    source = Path(__file__).read_text(encoding="utf-8")
+    """A legal tool raises nothing, and a reader of a program or of a file that does not say UTF-8 and replace, a speak_utf8 that is changed or gone, an entry that prints first and a tool that is missing each raise their finding."""
+    source = Path(__file__).read_text(encoding="utf-8", errors="replace")
     own = function_named(ast.parse(source), "speak_utf8")
     speaker = (ast.get_source_segment(source, own) if own is not None else None) or ""
     reader = 'capture_output=True, text=True, encoding="utf-8", errors="replace", check=False'
+    # A file's reader says its two words in the other order, so a plant of a program's reader never moves it.
+    held = 'errors="replace", encoding="utf-8"'
     legal = (
-        f"import io\nimport subprocess\nimport sys\n\n\n{speaker}\n\n\n"
+        f"import io\nimport subprocess\nimport sys\nfrom pathlib import Path\n\n\n{speaker}\n\n\n"
+        f'def kept() -> str:\n    """Read."""\n    return Path("x").read_text({held})\n\n\n'
         'def main() -> int:\n    """Run."""\n    speak_utf8()\n'
         f'    return subprocess.run(["git", "status"], {reader}).returncode\n'
     )
     unnamed = "runs a program and reads its text in the machine's own encoding or stops on a byte outside UTF-8"
+    strict = "reads a file's text in the machine's own encoding or stops on a byte outside UTF-8"
     foreign = "its speak_utf8 is not the family audit's own"
     late = "main does not call speak_utf8 before anything else"
     plants: list[tuple[str, str | None]] = [
@@ -556,6 +578,8 @@ def prove_tools() -> int:
         (legal.replace("    speak_utf8()\n", ""), late),
         (legal.replace("    speak_utf8()\n", '    print("first")\n    speak_utf8()\n'), late),
     ]
+    plants += [(legal.replace(f"read_text({held})", f"read_text({said})"), strict) for said in ("", 'encoding="utf-8"', 'errors="replace"', 'errors="replace", encoding="latin-1"', 'errors="strict", encoding="utf-8"', 'errors="ignore", encoding="utf-8"')]
+    plants.append((legal.replace('Path("x").read_text', "other.read_text"), None))
     # The names are written out here, so a name dropped from the rule's own list is a plant that stops firing.
     plants += [(legal.replace("subprocess.run(", f"subprocess.{runner}(").replace(reader, "text=True"), unnamed) for runner in ("run", "Popen", "check_output", "check_call", "call")]
     failures = 0

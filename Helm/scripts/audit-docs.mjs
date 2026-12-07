@@ -903,6 +903,32 @@ function checkInvisible() {
 }
 checkInvisible();
 
+// A tracked text file is UTF-8, because every check reads a file's text as UTF-8 and a byte outside it reaches each
+// reader as something its writer never wrote; a generated file is kept as written. The words are the finding's own.
+const FOREIGN_BYTE = "holds a byte that is no UTF-8; a tracked text file is UTF-8, so save the file again as UTF-8, or declare it linguist-generated in .gitattributes where a machine wrote it and the tree keeps it as written";
+
+/** The line of the first byte outside UTF-8 in a file's bytes, or zero when every byte is UTF-8. */
+function foreignLine(bytes) {
+  const again = Buffer.from(bytes.toString("utf-8"), "utf-8");
+  if (again.equals(bytes)) return 0;
+  let at = 0;
+  while (at < bytes.length && bytes[at] === again[at]) at += 1;
+  return bytes.subarray(0, at).filter((byte) => byte === 10).length + 1;
+}
+
+function checkEncoding() {
+  const declared = declaredGenerated();
+  for (const rel of ownFiles()) {
+    const path = join(ROOT, rel);
+    if (rel.startsWith("docs/inherited/") || declared.has(rel) || !existsSync(path) || statSync(path).isDirectory()) continue;
+    const bytes = readFileSync(path);
+    if (bytes.includes(0)) continue;
+    const line = foreignLine(bytes);
+    if (line > 0) problems.push(`${rel}:${line}: ${FOREIGN_BYTE}`);
+  }
+}
+checkEncoding();
+
 // Every relative link in a record of the project's own resolves; the inherited folder is checked where it was written.
 function checkRecordLinks() {
   const docsRoot = join(ROOT, "docs");
