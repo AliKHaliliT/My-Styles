@@ -2,7 +2,7 @@
 
 The treasury exists so the next design starts from evidence rather than from
 memory, and the method that produces the evidence has to meet the same
-standard. This file is that method, written from the six studies that have run
+standard. This file is that method, written from the seven studies that have run
 under it. It is living guidance, rewritten in place as the practice sharpens,
 and it is the only treasury-level guide; guidance on consuming a particular
 study's findings stays beside that study.
@@ -248,6 +248,41 @@ spending tokens on a scratch file nobody will open.
   names landed after the fold passes began reading the corpus, and each
   affected family had to be sent the late list by hand; keep both corpus
   versions when it happens, so what the fold read is recoverable.
+- Measure the model on one territory before the bulk. One study swept a single
+  field three times under one brief against a yardstick written beforehand,
+  and the three passes returned 59, 66 and 72 of its 76 names at very
+  different costs. The two best shared barely a quarter of their names, which
+  said in advance that no single pass exhausts a large field.
+- A sweep holds about half of what two passes find. Across 67 territories a
+  review added three names for every four its sweep had found, at the median,
+  with one restatement in a thousand. Record the ratio per territory, because
+  it is the only coverage figure a study can honestly give.
+- Cap the alternates when the fold makes chains or any deliverable other than
+  a vocabulary. An uncapped pilot returned 36 entries holding 1,381 names, a
+  copy with headings. A cap of twelve with a stated order of preference turned
+  the same pass's file into a fold.
+- Never tell a pass what the loss audit will send back. A pass told it would
+  receive every name it failed to carry carried all of them. Measure survival
+  after the work and keep the figure out of the brief.
+- Give a fold one completeness rule with a published boundary. The orders of
+  steps that sources publish are such a boundary. Requiring a home for every
+  name in a published order caught real missing steps, and the 90 exceptions
+  came back each with its reason.
+- Read one name by one rule. A check that demanded a home for a name and a
+  check that refused the same name, because it stood in a published order and
+  had no line of its own, sent a pass to delete three real names before the
+  contradiction was seen.
+- Take a pass's cost from its transcript before quoting it. A sweep spends on
+  reading, since it rereads its context at each of about 250 steps. A fold
+  spends on writing. An estimate made from tool calls was wrong by a factor of
+  twenty.
+- A model's safeguards are part of the terrain. Four territories were gathered
+  and folded before the models' safeguards against misuse of biology stopped
+  work on them, and they were withheld. Ask at scouting which territories a
+  model screens, and never route such work to another model.
+- Split what dates from what lasts. A field's steps hold for decades and the
+  programs that run them change by the month, so the programs went into one
+  file with the date in its title.
 
 ## What a study leaves behind
 

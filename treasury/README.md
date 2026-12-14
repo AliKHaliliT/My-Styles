@@ -29,6 +29,9 @@ a name up rather than reading the vocabulary through.
 of an invariants ledger and lists the twenty-two shapes a claim takes, so a
 writer names what a product promises from the field's vocabulary rather than
 from memory.
+[Study 0007's](0007-design-as-code/HOW-TO-USE.md) covers how to start a design
+project from a field's chain of steps and checks, what an entry's three tags
+tell a planner, and why a check's limit is written beside its result.
 A name that more than one study carries in bold is listed in
 [SHARED-NAMES.md](SHARED-NAMES.md) with the studies that hold it and whether
 they mean the same thing by it, so a reader weighing a technique finds every
@@ -49,6 +52,7 @@ method rather than from anyone's recollection of the last one.
 | [0004-research-methodology-vocabulary](0004-research-methodology-vocabulary/) | 2026-08-27 | 22,924 named research-methodology concepts folded to a 2,908 entry vocabulary in thirteen families |
 | [0005-agent-skills](0005-agent-skills/) | 2026-09-16 | 2,272 named agent skills read against the family's law, 26 candidates, eight adopted |
 | [0006-invariant-binding](0006-invariant-binding/) | 2026-09-18 | 2,280 named mechanisms for binding a stated invariant to something that holds it, folded to 166 entries in eight families |
+| [0007-design-as-code](0007-design-as-code/) | 2026-12-14 | 101,833 named steps, checks and parts of designing a physical thing before it is made, folded to 1,795 entries in 61 chains, 53 of product fields and eight of shared practice |
 
 ## Family rulings
 
