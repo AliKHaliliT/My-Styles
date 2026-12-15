@@ -4,7 +4,7 @@
 
 A strict, AI-ready host template for research-backed projects, keeping the aim, its questions, and their claims at the root while complete instances of the artifact styles produce the evidence as arrows under their own law.
 
-Quiver is the family's host seat rather than a fourth peer. ArchetypeCore, Keel, and Helm answer how to build a thing; Quiver answers how to find out what to build and whether it works, and it carries the other styles inside it to do the building. It applies wherever a project should be run research-first, from an academic thesis to an industry feature whose worth is an open question, because the way a rigorous inquiry keeps its records does not change with the venue.
+Quiver is the family's host seat rather than a peer of the others. ArchetypeCore, Keel, Helm, and Loft answer how to build a thing; Quiver answers how to find out what to build and whether it works, and it carries the other styles inside it to do the building. It applies wherever a project should be run research-first, from an academic thesis to an industry feature whose worth is an open question, because the way a rigorous inquiry keeps its records does not change with the venue.
 
 ## The Philosophy: Why Does This Exist?
 

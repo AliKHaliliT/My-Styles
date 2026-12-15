@@ -1,8 +1,8 @@
 """Audit the family's shared law for drift between the styles.
 
 The styles replicate certain blocks of law by hand: the delivery gate in the
-three artifact guides (the host's gate is its own by design), the upstream
-report in every guide, the rulebook's shared core, and the docs audit the two
+artifact guides (the host's gate is its own by design), the upstream
+report in every guide, the rulebook's shared core, and the docs audit the
 Python styles carry as one script. Replication without drift detection is the
 failure mode this family refuses to tolerate in its derived projects, so the
 same standard applies here. The manifest below is also the blueprint. When a
@@ -37,6 +37,13 @@ The rule reads each tool's syntax tree, because the linter's rule for an
 unnamed encoding sees a file opened and not a program run and asks nothing
 about a byte outside the encoding, and --selftest plants a tool that breaks
 each part of it.
+
+The fifth duty is the list of fields the design style carries. The treasury's
+study of design holds a chain for each field under a heading of its own, and
+the style lists those fields so that a project can find the chain its plan is
+copied from. The list is a second copy of the study's headings, so it is held
+to them: every field the study heads stands in the list once, beside the file
+it stands in, and the list names no field the study lacks.
 """
 
 import ast
@@ -53,31 +60,31 @@ ROOT = Path(__file__).resolve().parent.parent
 BLOCKS = [
     (
         "the delivery gate",
-        ["ArchtypeCore/docs/GATE.md", "Keel/docs/GATE.md", "Helm/docs/GATE.md"],
+        ["ArchtypeCore/docs/GATE.md", "Keel/docs/GATE.md", "Helm/docs/GATE.md", "Loft/docs/GATE.md"],
         None,
         None,
     ),
     (
         "the upstream report",
-        ["ArchtypeCore/docs/REPORTING.md", "Keel/docs/REPORTING.md", "Helm/docs/REPORTING.md", "Quiver/docs/REPORTING.md"],
+        ["ArchtypeCore/docs/REPORTING.md", "Keel/docs/REPORTING.md", "Helm/docs/REPORTING.md", "Quiver/docs/REPORTING.md", "Loft/docs/REPORTING.md"],
         None,
         None,
     ),
     (
         "the adoption document",
-        ["ArchtypeCore/docs/ADOPTION.md", "Keel/docs/ADOPTION.md", "Helm/docs/ADOPTION.md", "Quiver/docs/ADOPTION.md"],
+        ["ArchtypeCore/docs/ADOPTION.md", "Keel/docs/ADOPTION.md", "Helm/docs/ADOPTION.md", "Quiver/docs/ADOPTION.md", "Loft/docs/ADOPTION.md"],
         None,
         None,
     ),
     (
         "the rules of conduct",
-        ["ArchtypeCore/docs/CONDUCT.md", "Keel/docs/CONDUCT.md", "Helm/docs/CONDUCT.md", "Quiver/docs/CONDUCT.md"],
+        ["ArchtypeCore/docs/CONDUCT.md", "Keel/docs/CONDUCT.md", "Helm/docs/CONDUCT.md", "Quiver/docs/CONDUCT.md", "Loft/docs/CONDUCT.md"],
         None,
         None,
     ),
     (
         "the rules of landing",
-        ["ArchtypeCore/docs/LANDING.md", "Keel/docs/LANDING.md", "Helm/docs/LANDING.md", "Quiver/docs/LANDING.md"],
+        ["ArchtypeCore/docs/LANDING.md", "Keel/docs/LANDING.md", "Helm/docs/LANDING.md", "Quiver/docs/LANDING.md", "Loft/docs/LANDING.md"],
         None,
         None,
     ),
@@ -87,43 +94,44 @@ BLOCKS = [
             "ArchtypeCore/docs/CONVENTIONS.md",
             "Keel/docs/CONVENTIONS.md",
             "Helm/docs/CONVENTIONS.md",
+            "Loft/docs/CONVENTIONS.md",
         ],
         None,
         "## Code-level documentation",
     ),
     (
         "the docs audit",
-        ["ArchtypeCore/scripts/audit_docs.py", "Keel/scripts/audit_docs.py"],
+        ["ArchtypeCore/scripts/audit_docs.py", "Keel/scripts/audit_docs.py", "Loft/scripts/audit_docs.py"],
         None,
         None,
     ),
     (
         "the rules for living documents",
-        ["ArchtypeCore/docs/LIVING.md", "Keel/docs/LIVING.md", "Helm/docs/LIVING.md"],
+        ["ArchtypeCore/docs/LIVING.md", "Keel/docs/LIVING.md", "Helm/docs/LIVING.md", "Loft/docs/LIVING.md"],
         None,
         None,
     ),
     (
         "the rules for records",
-        ["ArchtypeCore/docs/RECORDS.md", "Keel/docs/RECORDS.md", "Helm/docs/RECORDS.md"],
+        ["ArchtypeCore/docs/RECORDS.md", "Keel/docs/RECORDS.md", "Helm/docs/RECORDS.md", "Loft/docs/RECORDS.md"],
         None,
         None,
     ),
     (
         "the prose law",
-        ["ArchtypeCore/docs/PROSE.md", "Keel/docs/PROSE.md", "Helm/docs/PROSE.md", "Quiver/docs/PROSE.md"],
+        ["ArchtypeCore/docs/PROSE.md", "Keel/docs/PROSE.md", "Helm/docs/PROSE.md", "Quiver/docs/PROSE.md", "Loft/docs/PROSE.md"],
         None,
         None,
     ),
     (
         "the editions document",
-        ["ArchtypeCore/docs/EDITIONS.md", "Keel/docs/EDITIONS.md", "Helm/docs/EDITIONS.md", "Quiver/docs/EDITIONS.md"],
+        ["ArchtypeCore/docs/EDITIONS.md", "Keel/docs/EDITIONS.md", "Helm/docs/EDITIONS.md", "Quiver/docs/EDITIONS.md", "Loft/docs/EDITIONS.md"],
         None,
         None,
     ),
     (
         "the edition tool",
-        ["ArchtypeCore/scripts/cut_edition.py", "Keel/scripts/cut_edition.py", "Quiver/scripts/cut_edition.py"],
+        ["ArchtypeCore/scripts/cut_edition.py", "Keel/scripts/cut_edition.py", "Quiver/scripts/cut_edition.py", "Loft/scripts/cut_edition.py"],
         None,
         None,
     ),
@@ -463,9 +471,13 @@ TOOLS = [
     "scripts/audit_family.py",
     "scripts/audit_treasury.py",
     "scripts/rehearse_adoption.py",
+    "scripts/take_chain.py",
     "Keel/scripts/audit_docs.py",
     "Keel/scripts/cut_edition.py",
     "Quiver/scripts/audit_inquiry.py",
+    "Loft/scripts/audit_design.py",
+    "Loft/scripts/design_harness.py",
+    "Loft/scripts/cut_release.py",
 ]
 # The calls that run a program, and the keywords that make one read and write text or say how it does.
 RUNNERS = ("run", "Popen", "check_output", "check_call", "call")
@@ -602,9 +614,84 @@ def prove_tools() -> int:
     return failures
 
 
+# The study whose chain files head one field each, the files of it that are no chain file, and the list the design
+# style carries. A row of the list is a field and the chain file it stands in, linked by that file's name.
+FIELD_STUDY = "treasury/0007-design-as-code"
+NOT_CHAINS = ("01-", "02-", "12-", "HOW-TO-USE")
+FIELD_LIST = "Loft/docs/FIELDS.md"
+FIELD_HEADING = re.compile(r"^## (.+)$", re.MULTILINE)
+FIELD_ROW = re.compile(r"^\| (?P<field>.+?) \| \[(?P<file>[^\]]+)\]\([^)]+/(?P<linked>[^/)]+)\) \|$", re.MULTILINE)
+
+
+def check_fields(problems: list[str], root: Path) -> None:
+    """The list of fields the design style carries names every field the study heads, once, beside the file it stands in, and no field the study lacks."""
+    study, listing = root / FIELD_STUDY, root / FIELD_LIST
+    if not listing.is_file():
+        problems.append(f"{FIELD_LIST}: missing; the design style lists the fields the treasury holds a chain for")
+        return
+    headed = {
+        heading.strip(): path.name
+        for path in sorted(study.glob("*.md")) if not path.name.startswith(NOT_CHAINS)
+        for heading in FIELD_HEADING.findall(path.read_text(encoding="utf-8", errors="replace"))
+    }
+    listed: dict[str, str] = {}
+    for row in FIELD_ROW.finditer(listing.read_text(encoding="utf-8", errors="replace")):
+        field = row["field"].replace("\\|", "|")
+        if field in listed:
+            problems.append(f"{FIELD_LIST}: lists {field} twice; a field stands in the list once")
+        if row["file"] != row["linked"]:
+            problems.append(f"{FIELD_LIST}: shows {row['file']} for {field} and links {row['linked']}; a row names the one file its link opens")
+        listed[field] = row["file"]
+    problems.extend(f"{FIELD_LIST}: does not list {field}, which {FIELD_STUDY}/{file} heads; write the list again with scripts/take_chain.py --fields" for field, file in headed.items() if field not in listed)
+    problems.extend(f"{FIELD_LIST}: lists {field}, which no chain file of {FIELD_STUDY} heads" for field in listed if field not in headed)
+    problems.extend(f"{FIELD_LIST}: sends {field} to {file}, and the study heads it in {headed[field]}" for field, file in listed.items() if field in headed and headed[field] != file)
+
+
+def prove_fields() -> int:
+    """A list that matches its study raises nothing, and a field missing, a field the study lacks, a field sent to another file, a field listed twice and a row whose link opens another file each raise their finding."""
+    url = "https://example.invalid/study"
+    rows = {"A field": "03-first.md", "Another | field": "04-second.md"}
+    legal = "# The Fields\n\n| Field | Chain file |\n| --- | --- |\n" + "".join(f"| {field.replace('|', chr(92) + '|')} | [{file}]({url}/{file}) |\n" for field, file in rows.items())
+    first = "| A field | [03-first.md](https://example.invalid/study/03-first.md) |\n"
+    plants: list[tuple[str, str | None]] = [
+        (legal, None),
+        (legal.replace(first, ""), "does not list A field"),
+        (legal + f"| A third field | [04-second.md]({url}/04-second.md) |\n", "lists A third field, which no chain file"),
+        (legal.replace(first, first.replace("03-first.md", "04-second.md")), "sends A field to 04-second.md"),
+        (legal + first, "lists A field twice"),
+        (legal.replace(first, first.replace("[03-first.md]", "[04-second.md]")), "shows 04-second.md for A field and links 03-first.md"),
+    ]
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / FIELD_STUDY).mkdir(parents=True)
+        (root / FIELD_LIST).parent.mkdir(parents=True)
+        (root / FIELD_STUDY / "03-first.md").write_text("# Study. First\n\n## A field\n\nText.\n", encoding="utf-8")
+        (root / FIELD_STUDY / "04-second.md").write_text("# Study. Second\n\n## Another | field\n\nText.\n", encoding="utf-8")
+        # A heading in a file of the study that is no chain file is no field, so the list owes it no row.
+        (root / FIELD_STUDY / "02-findings.md").write_text("# Study. Findings\n\n## What was found\n", encoding="utf-8")
+        for text, needle in plants:
+            (root / FIELD_LIST).write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            check_fields(problems, root)
+            if needle is None and problems:
+                print(f"WRONG: a list that matches its study raised {problems[:2]}")
+                failures += 1
+            if needle is not None and not any(needle in p for p in problems):
+                print(f"WRONG: a planted list did not raise {needle!r}; it raised {problems[:2]}")
+                failures += 1
+        (root / FIELD_LIST).unlink()
+        absent: list[str] = []
+        check_fields(absent, root)
+        if not any("missing; the design style lists the fields" in p for p in absent):
+            print("WRONG: a design style with no list of fields raised nothing")
+            failures += 1
+    return failures
+
+
 def selftest() -> int:
-    """The pin rule, the landing rule and the tool rule fire on each planted defect."""
-    failures = prove_action_pins() + prove_landing() + prove_tools()
+    """The pin rule, the landing rule, the tool rule and the field rule fire on each planted defect."""
+    failures = prove_action_pins() + prove_landing() + prove_tools() + prove_fields()
     if failures:
         print(f"{failures} rule(s) did not fire.")
         return 1
@@ -613,7 +700,7 @@ def selftest() -> int:
 
 
 def main() -> int:
-    """Compare every copy of every shared block, hold the root's workflow to its pins, its landing page to its seats and its tools to UTF-8, and report each divergence."""
+    """Compare every copy of every shared block, hold the root's workflow to its pins, its landing page to its seats, its tools to UTF-8 and the design style's list of fields to the study, and report each divergence."""
     speak_utf8()
     if "--selftest" in sys.argv:
         return selftest()
@@ -624,6 +711,7 @@ def main() -> int:
     check_action_pins(problems, ROOT)
     check_landing(problems, ROOT)
     check_tools(problems, ROOT, TOOLS)
+    check_fields(problems, ROOT)
 
     for problem in problems:
         print(problem)

@@ -1,0 +1,64 @@
+# The measures ledger. Every number a design check measures has a value accepted here with its
+# reason, and the last entry for a measure is the value a rerun is held to. The ledger grows only
+# by appending: a number that moved is stopped until a new entry accepts it, which the harness
+# writes on pytest tests/design --accept "<reason>". No entry is edited and none is removed.
+
+[[accepted]]
+measure = "board_clearance_mm"
+value = 1.0
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "corner_shift_hz"
+value = 64.48146090918692
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "cutoff_hz"
+value = 1020.6287271395287
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "mass_g"
+value = 16.942759132833977
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "overhang_mm2"
+value = 0.0
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "passband_gain_db"
+value = -2.62073902e-06
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "peaking_db"
+value = 0.03699289903902
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "post_offset_mm"
+value = 0.0
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "textbook_gap_pct"
+value = 0.01424874835446681
+on = "2026-12-14"
+reason = "First measured on the design as drawn."
+
+[[accepted]]
+measure = "thinnest_wall_mm"
+value = 2.0
+on = "2026-12-14"
+reason = "First measured on the design as drawn."

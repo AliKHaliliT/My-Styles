@@ -1,0 +1,15 @@
+# The low-pass filter, a second-order Sallen-Key stage at unity gain.
+# Resistors in ohms, capacitors in farads. A tolerance is the fraction a bought part may stray by.
+
+r1 = { value = 11.0e3, tolerance = 0.01 }
+r2 = { value = 11.0e3, tolerance = 0.01 }
+c1 = { value = 22e-9, tolerance = 0.05 }
+c2 = { value = 10e-9, tolerance = 0.05 }
+
+# The amplifier as the simulation models it, one pole behind a finite gain. It stands for no
+# bought part, and the brief says what a pass on it does not show.
+[amplifier]
+dc_gain = 1.0e5
+gain_bandwidth_hz = 1.0e6
+input_ohms = 1.0e12
+output_ohms = 50.0

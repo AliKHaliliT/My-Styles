@@ -1,0 +1,2 @@
+scripts/audit_design.py
+scripts/cut_release.py

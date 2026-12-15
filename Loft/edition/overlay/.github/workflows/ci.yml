@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.14"
+      - name: Install
+        env:
+          # Miniforge, conda-forge's own installer, at one release and held to the digest that release publishes
+          # for it, since a runner image may carry no conda of its own.
+          MINIFORGE: 26.9.4-2
+          MINIFORGE_DIGEST: bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf
+        run: |
+          python -m pip install --upgrade pip
+          # Every design tool is installed at the version the tools ledger writes, the libraries through a
+          # constraint read from it and the simulator through Miniforge, from the channel that serves one build
+          # to every system. A tool at another version leaves its checks not run, and the test step fails on a
+          # check that was not run.
+          python -c "import tomllib; print('\n'.join(tool['distribution'] + '==' + tool['version'] for tool in tomllib.load(open('tools.toml', 'rb'))['tool'] if tool['kind'] == 'library'))" > "$RUNNER_TEMP/tools.txt"
+          python -m pip install -e ".[cad]" --constraint "$RUNNER_TEMP/tools.txt"
+          python -m pip install --group dev
+          simulator=$(python -c "import tomllib; print(next(tool['version'] for tool in tomllib.load(open('tools.toml', 'rb'))['tool'] if tool['name'] == 'ngspice'))")
+          curl -fsSL -o "$RUNNER_TEMP/miniforge.sh" "https://github.com/conda-forge/miniforge/releases/download/$MINIFORGE/Miniforge3-$MINIFORGE-Linux-x86_64.sh"
+          echo "$MINIFORGE_DIGEST  $RUNNER_TEMP/miniforge.sh" | sha256sum --check --strict
+          bash "$RUNNER_TEMP/miniforge.sh" -b -p "$RUNNER_TEMP/miniforge"
+          "$RUNNER_TEMP/miniforge/bin/conda" create --yes --quiet --prefix "$RUNNER_TEMP/simulator" --channel conda-forge --override-channels "ngspice=$simulator"
+          mkdir "$RUNNER_TEMP/tools"
+          ln -s "$RUNNER_TEMP/simulator/bin/ngspice" "$RUNNER_TEMP/tools/ngspice"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Lint
+        run: ruff check . && lint-imports
+      - name: Type-check
+        run: mypy src tests scripts
+      - name: Test
+        run: pytest --every-tool
+      - name: Package
+        run: |
+          python -m pip install build
+          python -m build

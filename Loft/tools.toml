@@ -1,0 +1,36 @@
+# The tools ledger. Every program and library a design check runs is written here with the
+# version the accepted measures were taken with. A check whose tool is missing, or is another
+# version than the one written, reports not run and never a pass. A tool changes version by a
+# change to its line, and the measures it moved are accepted again with the reason.
+
+[[tool]]
+name = "ngspice"
+does = "Simulates the filter's gain over frequency from a deck the bench writes."
+kind = "program"
+# The first command found on the search path is the one run. Windows ships the console build
+# under the first name, and the second is the program's name everywhere else.
+commands = ["ngspice_con", "ngspice"]
+version_arguments = ["--version"]
+version_pattern = "ngspice-(\\d+)"
+version = "41"
+
+[[tool]]
+name = "build123d"
+does = "Builds the case as a solid, measures it and writes its exchange and print files."
+kind = "library"
+distribution = "build123d"
+version = "0.14.0"
+
+[[tool]]
+name = "ocp"
+does = "The geometry kernel build123d drives, which decides every number measured on the solid."
+kind = "library"
+distribution = "cadquery-ocp-novtk"
+version = "8.0.1.1.0"
+
+# How the maker's package is cut. The release tool runs the first command and stops unless every
+# design check ran and held, then runs the second to write the package into the destination. In
+# both, python stands for the interpreter the release tool itself runs under.
+[release]
+checks = ["python", "-m", "pytest", "tests/design", "--every-tool", "--design-report", "{report}"]
+package = ["python", "-m", "loft", "package", "{destination}"]

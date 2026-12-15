@@ -1,0 +1,125 @@
+# The brief. Every requirement of the design is written here with its numbers, the test that
+# holds it, the tools that test runs, a deliberately broken design the test must fail on, and
+# what a pass does not show. The rules of design give the form, and the design audit holds it.
+
+[[requirement]]
+id = "R1"
+states = "The filter's gain is 3 dB down at a frequency between 950 Hz and 1050 Hz."
+measure = "cutoff_hz"
+unit = "Hz"
+at_least = 950.0
+at_most = 1050.0
+repeats_within = 0.01
+test = "tests/design/test_filter.py::test_the_cutoff_sits_inside_its_limits"
+tools = ["ngspice"]
+does_not_show = "That a built board lands there. The parts are simulated at their drawn values, and the amplifier is a one-pole model that stands for no bought part."
+broken = { file = "design/filter.toml", find = "c1 = { value = 22e-9,", put = "c1 = { value = 220e-9," }
+
+[[requirement]]
+id = "R2"
+states = "A signal well below the cutoff passes at unity gain, within 0.1 dB."
+measure = "passband_gain_db"
+unit = "dB"
+at_least = -0.1
+at_most = 0.1
+repeats_within = 0.0001
+test = "tests/design/test_filter.py::test_the_passband_passes_at_unity_gain"
+tools = ["ngspice"]
+does_not_show = "The gain under a load or from a real source. The simulation drives the filter from a perfect source and loads its output with nothing."
+broken = { file = "design/filter.toml", find = "dc_gain = 1.0e5", put = "dc_gain = 2.0" }
+
+[[requirement]]
+id = "R3"
+states = "No frequency is amplified more than 0.5 dB above the passband."
+measure = "peaking_db"
+unit = "dB"
+at_most = 0.5
+repeats_within = 0.0001
+test = "tests/design/test_filter.py::test_no_frequency_peaks_above_the_passband"
+tools = ["ngspice"]
+does_not_show = "That the built filter cannot ring. Stray capacitance, a capacitive load and the further poles of a real amplifier are not in the model."
+broken = { file = "design/filter.toml", find = "c2 = { value = 10e-9,", put = "c2 = { value = 1e-9," }
+
+[[requirement]]
+id = "R4"
+states = "At every corner of one-percent resistors and five-percent capacitors, the cutoff stays within 100 Hz of its drawn value."
+measure = "corner_shift_hz"
+unit = "Hz"
+at_most = 100.0
+repeats_within = 0.01
+test = "tests/design/test_filter.py::test_the_cutoff_holds_across_the_tolerance_corners"
+tools = ["ngspice"]
+does_not_show = "The spread of real parts over temperature and age, or of parts that stray together. Each part is moved to an end of its tolerance and held there."
+broken = { file = "design/filter.toml", find = "r1 = { value = 11.0e3, tolerance = 0.01 }", put = "r1 = { value = 11.0e3, tolerance = 0.20 }" }
+
+[[requirement]]
+id = "R5"
+states = "The simulated cutoff agrees with the textbook formula for this filter within 1 percent."
+measure = "textbook_gap_pct"
+unit = "percent"
+at_most = 1.0
+repeats_within = 0.0001
+test = "tests/design/test_filter.py::test_the_simulation_agrees_with_the_textbook"
+tools = ["ngspice"]
+does_not_show = "That either one describes a built filter. The formula assumes a perfect amplifier, so agreement shows only that the simulation was set up as the circuit is drawn."
+broken = { file = "design/filter.toml", find = "gain_bandwidth_hz = 1.0e6", put = "gain_bandwidth_hz = 2.0e3" }
+
+[[requirement]]
+id = "R6"
+states = "The board clears every wall of the case by at least 0.5 mm."
+measure = "board_clearance_mm"
+unit = "mm"
+at_least = 0.5
+repeats_within = 0.000001
+test = "tests/design/test_case.py::test_the_board_clears_the_walls"
+tools = ["build123d", "ocp"]
+does_not_show = "That the populated board fits. The board is a plain slab, with no parts, connectors or wiring on it."
+broken = { file = "design/case.toml", find = "inner_length_mm = 52.0", put = "inner_length_mm = 50.4" }
+
+[[requirement]]
+id = "R7"
+states = "No wall of the case is thinner than 1.2 mm."
+measure = "thinnest_wall_mm"
+unit = "mm"
+at_least = 1.2
+repeats_within = 0.000001
+test = "tests/design/test_case.py::test_no_wall_is_too_thin_to_print"
+tools = ["build123d", "ocp"]
+does_not_show = "A thin spot between probes. The wall is measured under points spread about 8 mm apart on the surface, and a feature smaller than that can pass unseen."
+broken = { file = "design/case.toml", find = "wall_mm = 2.0", put = "wall_mm = 0.8" }
+
+[[requirement]]
+id = "R8"
+states = "The case prints without support, with at most 1 square millimeter of surface leaning past 45 degrees over empty space."
+measure = "overhang_mm2"
+unit = "mm2"
+at_most = 1.0
+repeats_within = 0.001
+test = "tests/design/test_case.py::test_the_case_prints_without_support"
+tools = ["build123d", "ocp"]
+does_not_show = "That the print succeeds. Bridging, warping, the first layer's grip on the plate and the printer itself are outside the model."
+broken = { file = "design/case.toml", find = 'print_up = "+z"', put = 'print_up = "-z"' }
+
+[[requirement]]
+id = "R9"
+states = "The case weighs at most 25 g printed solid."
+measure = "mass_g"
+unit = "g"
+at_most = 25.0
+repeats_within = 0.000001
+test = "tests/design/test_case.py::test_the_case_stays_under_its_weight"
+tools = ["build123d", "ocp"]
+does_not_show = "The weight of the printed part. A slicer fills the walls only partly, so the real part is lighter, and by how much is the slicer's choice."
+broken = { file = "design/case.toml", find = "floor_mm = 2.0", put = "floor_mm = 8.0" }
+
+[[requirement]]
+id = "R10"
+states = "Every mounting hole of the board sits within 0.2 mm of a post's axis."
+measure = "post_offset_mm"
+unit = "mm"
+at_most = 0.2
+repeats_within = 0.000001
+test = "tests/design/test_fit.py::test_every_mounting_hole_sits_over_a_post"
+tools = ["build123d", "ocp"]
+does_not_show = "That the screws bite or the board seats flat. Only positions are compared, and the hole and pilot diameters are taken as drawn."
+broken = { file = "design/board.toml", find = "{ x_mm = 21.0, y_mm = 16.0 }", put = "{ x_mm = 22.5, y_mm = 16.0 }" }

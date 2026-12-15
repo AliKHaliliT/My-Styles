@@ -31,7 +31,16 @@ SEATS: list[tuple[str, list[str], list[str] | None, str]] = [
         [sys.executable, "scripts/audit_inquiry.py", "--selftest"],
         "Quiver",
     ),
+    ("Loft", [sys.executable, "scripts/audit_docs.py"], [sys.executable, "scripts/audit_docs.py", "--selftest"], "Loft"),
 ]
+# What a seat's gate holds beside its docs audit: an audit the child must pass, or None where the tool is no audit,
+# then the tool's selftest and the words that selftest closes with.
+ALSO: dict[str, list[tuple[list[str] | None, list[str], str]]] = {
+    "Loft": [
+        ([sys.executable, "scripts/audit_design.py"], [sys.executable, "scripts/audit_design.py", "--selftest"], "every rule fires"),
+        (None, [sys.executable, "scripts/cut_release.py", "--selftest"], "every refusal is raised"),
+    ],
+}
 # What a copy of a seat leaves behind: nothing tracked lives in these.
 UNTRACKED_CLUTTER = (".git", "node_modules", "__pycache__", ".hypothesis", "dist", ".mypy_cache", ".ruff_cache", ".pytest_cache")
 LONG_TITLE = "a-record-whose-title-runs-well-past-the-cap-of-seventy-two-characters"
@@ -130,9 +139,11 @@ def shape_child(child: Path, style: str, pin: str, today: str) -> None:
         "| [docs/UPSTREAM.md](docs/UPSTREAM.md) | What this project has for its style, each an entry until re-alignment resolves it. |",
     ]
     agents.write_text("\n".join(lines), encoding="utf-8")
-    # The map and the README point at records that now live in the inherited folder.
-    for rel in ("README.md", "docs/ARCHITECTURE.md"):
+    # The map, the README and a design's plan point at records that now live in the inherited folder.
+    for rel in ("README.md", "docs/ARCHITECTURE.md", "docs/CHAIN.md"):
         doc = child / rel
+        if not doc.exists():
+            continue
         text = doc.read_text(encoding="utf-8", errors="replace")
         doc.write_text(text.replace("docs/decisions/0", "docs/inherited/0").replace("](decisions/0", "](inherited/0"), encoding="utf-8")
     state = child / "STATE.md"
@@ -221,7 +232,23 @@ def rehearse(seat: str, audit: list[str], selftest: list[str] | None, style: str
         strip_demo_inquiry(child, today)
     shape_child(child, style, pin, today)
     build_history(child)
-    return gate_findings(seat, child, audit, selftest)
+    return gate_findings(seat, child, audit, selftest) + also_findings(seat, child)
+
+
+def also_findings(seat: str, child: Path) -> list[str]:
+    """Every way a seat's further audits disagreed with the rehearsal in the child, empty when they agreed or the seat has none."""
+    findings: list[str] = []
+    for audit, selftest, closing in ALSO.get(seat, []):
+        audited = run(audit, child) if audit is not None else None
+        if audit is not None and audited is not None and audited.returncode != 0:
+            findings.append(f"{seat}: the child's {audit[1]} failed:\n{audited.stdout}{audited.stderr}")
+        proven = run(selftest, child)
+        if proven.returncode != 0 or closing not in proven.stdout:
+            findings.append(f"{seat}: the child's {selftest[1]} did not prove itself:\n{proven.stdout}{proven.stderr}")
+        leftovers = git(child, "status", "--porcelain")
+        if leftovers:
+            findings.append(f"{seat}: {selftest[1]} left the child's tree changed:\n{leftovers}")
+    return findings
 
 
 def gate_findings(label: str, child: Path, audit: list[str], selftest: list[str] | None, unread: str | None = None) -> list[str]:

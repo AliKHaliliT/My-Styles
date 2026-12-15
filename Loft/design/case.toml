@@ -1,0 +1,25 @@
+# The printed case, an open tray with a post under each mounting hole of the board.
+# Millimeters, measured from the center of the floor plan. The lid is left out of this design.
+
+inner_length_mm = 52.0
+inner_width_mm = 42.0
+inner_height_mm = 20.0
+wall_mm = 2.0
+floor_mm = 2.0
+
+post_diameter_mm = 7.0
+post_height_mm = 5.0
+pilot_diameter_mm = 2.5
+
+posts = [
+    { x_mm = 21.0, y_mm = 16.0 },
+    { x_mm = -21.0, y_mm = 16.0 },
+    { x_mm = 21.0, y_mm = -16.0 },
+    { x_mm = -21.0, y_mm = -16.0 },
+]
+
+# How it is printed. The tray stands on its floor, and a face may lean this far from vertical
+# before it needs support under it. The density is that of the filament, printed solid.
+print_up = "+z"
+overhang_limit_degrees = 45.0
+density_g_per_cm3 = 1.24

@@ -2235,6 +2235,7 @@ STYLE_EVIDENCE: dict[str, tuple[str, ...]] = {
     "Keel": ("src", "tests", "pyproject.toml"),
     "ArchetypeCore": ("app", "db", "engines", "main.py", "tests", "requirements.txt", "pyproject.toml"),
     "Helm": ("src", "tests", "index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json"),
+    "Loft": ("src", "tests", "design", "brief.toml", "measures.toml", "tools.toml", "scripts/design_harness.py", "pyproject.toml"),
 }
 STYLE_LINE = re.compile(r"^- \*\*Style\*\*: \[([^\]]+)\]", re.MULTILINE)
 

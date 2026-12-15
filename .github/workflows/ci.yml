@@ -1,6 +1,6 @@
 name: CI
 
-# The family's four seats live in one repository, and GitHub only reads workflows from a
+# The family's five seats live in one repository, and GitHub only reads workflows from a
 # repository root. Each template therefore carries its own workflow file, which sits inert
 # here and activates once that template becomes the root of a project. This file is what
 # checks the seats inside this repository, running the gate each one documents, the five
@@ -137,7 +137,7 @@ jobs:
           # The edition tool is one text. The artifact seats lint it under their own configuration, whose security
           # rules its suppressions answer; no such rule is enabled here, so on the host's copy they read as unused.
           ruff check --isolated --preview --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/cut_edition.py' = ['RUF100']}" scripts Quiver/scripts
-          mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/rehearse_adoption.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py
+          mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/rehearse_adoption.py scripts/take_chain.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py
 
   # The audits are proven where they run. A child is built from each template, shaped the way
   # adoption shapes it, with the records in an inherited folder, its own numbering after them, an
@@ -158,7 +158,7 @@ jobs:
         with:
           node-version: "24"
       - name: Install
-        run: python -m pip install grimp -e Keel
+        run: python -m pip install grimp -e Keel -e Loft
       - name: Rehearse
         run: python scripts/rehearse_adoption.py
 
@@ -276,6 +276,84 @@ jobs:
           "$RUNNER_TEMP/wheel-check/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/wheel-check/bin/python" -c "import importlib, tomllib; importlib.import_module(tomllib.load(open('pyproject.toml', 'rb'))['project']['name'])"
 
+
+  loft:
+    name: Loft
+    runs-on: ubuntu-latest
+    needs: landing
+    if: ${{ needs.landing.outputs.verified != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    defaults:
+      run:
+        working-directory: Loft
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Record immutability is checked against history, so the clone cannot be shallow.
+          fetch-depth: 0
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.14"
+      - name: Install
+        env:
+          # Miniforge, conda-forge's own installer, at one release and held to the digest that release publishes
+          # for it, since a runner image may carry no conda of its own.
+          MINIFORGE: 26.9.4-2
+          MINIFORGE_DIGEST: bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf
+        run: |
+          python -m pip install --upgrade pip
+          # Every design tool is installed at the version the tools ledger writes, the libraries through a
+          # constraint read from it and the simulator through Miniforge, from the channel that serves one build
+          # to every system. A tool at another version leaves its checks not run, and the test step fails on a
+          # check that was not run.
+          python -c "import tomllib; print('\n'.join(tool['distribution'] + '==' + tool['version'] for tool in tomllib.load(open('tools.toml', 'rb'))['tool'] if tool['kind'] == 'library'))" > "$RUNNER_TEMP/tools.txt"
+          python -m pip install -e ".[cad]" --constraint "$RUNNER_TEMP/tools.txt"
+          python -m pip install --group dev
+          simulator=$(python -c "import tomllib; print(next(tool['version'] for tool in tomllib.load(open('tools.toml', 'rb'))['tool'] if tool['name'] == 'ngspice'))")
+          curl -fsSL -o "$RUNNER_TEMP/miniforge.sh" "https://github.com/conda-forge/miniforge/releases/download/$MINIFORGE/Miniforge3-$MINIFORGE-Linux-x86_64.sh"
+          echo "$MINIFORGE_DIGEST  $RUNNER_TEMP/miniforge.sh" | sha256sum --check --strict
+          bash "$RUNNER_TEMP/miniforge.sh" -b -p "$RUNNER_TEMP/miniforge"
+          "$RUNNER_TEMP/miniforge/bin/conda" create --yes --quiet --prefix "$RUNNER_TEMP/simulator" --channel conda-forge --override-channels "ngspice=$simulator"
+          mkdir "$RUNNER_TEMP/tools"
+          ln -s "$RUNNER_TEMP/simulator/bin/ngspice" "$RUNNER_TEMP/tools/ngspice"
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+      - name: Dependency audit, advisory
+        continue-on-error: true
+        run: |
+          # The set the install step resolves, the declared dependencies, the design library and the development
+          # group, read against the advisories the index has published by the day of the run; a finding is
+          # review's to fix or dismiss in writing.
+          python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb')); print('\n'.join(p['project'].get('dependencies', []) + p['project'].get('optional-dependencies', {}).get('cad', []) + p.get('dependency-groups', {}).get('dev', [])))" > "$RUNNER_TEMP/audit-requirements.txt"
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet pip-audit
+          "$RUNNER_TEMP/audit/bin/pip-audit" --progress-spinner off -r "$RUNNER_TEMP/audit-requirements.txt"
+      - name: Audit selftest
+        run: python scripts/audit_docs.py --selftest
+      - name: Design audit selftest
+        run: python scripts/audit_design.py --selftest
+      - name: Harness selftest
+        run: python scripts/design_harness.py --selftest
+      - name: Release selftest
+        run: python scripts/cut_release.py --selftest
+      - name: Edition selftest
+        run: python scripts/cut_edition.py --selftest
+      - name: Docs
+        run: python scripts/audit_docs.py && python scripts/audit_design.py
+      - name: Lint
+        run: ruff check . && lint-imports
+      - name: Credential heuristics, advisory
+        continue-on-error: true
+        run: ruff check --select S105,S106 .
+      - name: Type-check
+        run: mypy src tests scripts
+      - name: Test
+        run: pytest --every-tool
+      - name: Package
+        run: |
+          python -m pip install build
+          python -m build
+          python -m venv "$RUNNER_TEMP/wheel-check"
+          "$RUNNER_TEMP/wheel-check/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/wheel-check/bin/python" -c "import importlib, tomllib; importlib.import_module(tomllib.load(open('pyproject.toml', 'rb'))['project']['name'])"
 
   quiver:
     name: Quiver

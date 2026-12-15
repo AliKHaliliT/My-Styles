@@ -1,0 +1,15 @@
+# The circuit board as the case meets it, its outline and its mounting holes.
+# Millimeters, measured from the board's center. This file is where the two halves of the design
+# meet, and the case's posts are checked against the holes named here.
+
+length_mm = 50.0
+width_mm = 40.0
+thickness_mm = 1.6
+hole_diameter_mm = 3.2
+
+holes = [
+    { x_mm = 21.0, y_mm = 16.0 },
+    { x_mm = -21.0, y_mm = 16.0 },
+    { x_mm = 21.0, y_mm = -16.0 },
+    { x_mm = -21.0, y_mm = -16.0 },
+]
