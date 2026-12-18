@@ -3028,19 +3028,45 @@ def prove_dense_plant() -> int:
     return failures
 
 
+def landed_records(folder: str) -> list[Path]:
+    """The records in a folder that the last commit holds, in the order of their names.
+
+    The immutability check reads an edit to a record as a change against the last commit, so a
+    record that commit does not hold, one git does not track or one that is only staged, has no
+    change for it to refuse, and a plant on one proves nothing; the plants choose among these.
+    """
+    held = set(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", folder).split("\0"))
+    return [record for record in sorted((ROOT / folder).glob("*.md")) if f"{folder}/{record.name}" in held]
+
+
+def accepted_record() -> Path | None:
+    """The lowest-numbered accepted record of the project's own that the last commit holds, or nothing."""
+    for record in landed_records("docs/decisions"):
+        if "\nStatus: Accepted\n" in record.read_text(encoding="utf-8", errors="replace"):
+            return record
+    return None
+
+
+def record_with_bullet() -> tuple[Path, str] | None:
+    """The first accepted record of the project's own that the last commit holds and that carries a list line, with that line."""
+    for record in landed_records("docs/decisions"):
+        text = record.read_text(encoding="utf-8", errors="replace")
+        bullet = next((line for line in text.splitlines() if line.startswith("- ")), None)
+        if "\nStatus: Accepted\n" in text and bullet is not None:
+            return record, bullet
+    return None
+
+
 def prove_immutability() -> int:
     """A body edit to an accepted record fails and a Status flip alone passes.
 
     Immutability is a fact about a record's history, so this is the one plant that cannot
-    build its subject; it selects the lowest-numbered accepted record of the project's own by
-    that property, never by a number written here.
+    build its subject; it selects the lowest-numbered accepted record of the project's own
+    that the last commit holds, by those properties and never by a number written here.
     """
-    record = next(
-        (p for p in sorted((ROOT / "docs/decisions").glob("*.md")) if "\nStatus: Accepted\n" in p.read_text(encoding="utf-8", errors="replace")),
-        None,
-    )
+    record = accepted_record()
     if record is None:
-        print("immutability plants skipped: no accepted record of this project's own to plant on")
+        print("immutability plants skipped: the last commit holds no accepted record of this project's own to plant on")
         return 0
     failures = 0
     original = record.read_bytes()
@@ -3057,19 +3083,17 @@ def prove_immutability() -> int:
 
 def prove_bullet_edit() -> int:
     """One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header."""
-    for record in sorted((ROOT / "docs/decisions").glob("*.md")):
-        text = record.read_text(encoding="utf-8", errors="replace")
-        bullet = next((line for line in text.splitlines() if line.startswith("- ")), None)
-        if "\nStatus: Accepted\n" not in text or bullet is None:
-            continue
-        original = record.read_bytes()
-        try:
-            record.write_bytes(original.replace(bullet.encode(), f"{bullet} planted".encode(), 1))
-            return expect(run()[0], "edited beyond its Status line", f"a bullet edit to {record.name}")
-        finally:
-            record.write_bytes(original)
-    print("bullet edit plant skipped: no accepted record of this project's own carries a list line")
-    return 0
+    found = record_with_bullet()
+    if found is None:
+        print("bullet edit plant skipped: the last commit holds no accepted record of this project's own that carries a list line")
+        return 0
+    record, bullet = found
+    original = record.read_bytes()
+    try:
+        record.write_bytes(original.replace(bullet.encode(), f"{bullet} planted".encode(), 1))
+        return expect(run()[0], "edited beyond its Status line", f"a bullet edit to {record.name}")
+    finally:
+        record.write_bytes(original)
 
 
 def free_number(folder: Path, start: int) -> str:
@@ -3157,16 +3181,9 @@ def body_link(text: str) -> str | None:
 
 
 def record_with_link(folders: tuple[str, ...]) -> tuple[Path, str] | None:
-    """The first record of the project's own in the folders that git tracks and that carries a relative link outside its Status line, with that target.
-
-    The immutability check reads records through git, so a record git does not track yet is
-    invisible to it, and a plant on one proves nothing; the choice passes such a record over.
-    """
-    tracked = set(tracked_files())
+    """The first record of the project's own in the folders that the last commit holds and that carries a relative link outside its Status line, with that target."""
     for folder in folders:
-        for record in sorted((ROOT / folder).glob("*.md")):
-            if f"{folder}/{record.name}" not in tracked:
-                continue
+        for record in landed_records(folder):
             target = body_link(record.read_text(encoding="utf-8", errors="replace"))
             if target is not None:
                 return record, target
@@ -3183,28 +3200,34 @@ def plant_link(text: str, target: str, replacement: str) -> str:
     return "\n".join(lines)
 
 
-def prove_tracked_choice(folders: tuple[str, ...]) -> int:
-    """An untracked record with a link, sorting before every real one, is never the record the link plants choose."""
-    decoy = ROOT / folders[0] / "0000-planted-untracked-link.md"
-    decoy.write_text(
-        "# 0000. Planted untracked link\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nSee [the map](../ARCHITECTURE.md).\n",
-        encoding="utf-8",
-    )
-    try:
-        chosen = record_with_link(folders)
-        if chosen is not None and chosen[0].name == decoy.name:
-            return wrong("the link repair plants chose an untracked record, which the immutability check cannot see")
-    finally:
-        decoy.unlink()
-    return 0
+def prove_landed_choice() -> int:
+    """A record the last commit does not hold, untracked or entered in the index alone, sorting before every real one, is never the record an immutability plant chooses."""
+    failures = 0
+    for name, staged in (("0000-planted-untracked-record.md", False), ("0000-planted-staged-record.md", True)):
+        rel = f"docs/decisions/{name}"
+        decoy = ROOT / rel
+        try:
+            # Accepted, with a list line and a relative link, so each of the three choices would take it.
+            decoy.write_text("# 0000. Planted\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\n- See [the map](../ARCHITECTURE.md).\n", encoding="utf-8")
+            if staged:
+                track(rel)
+            bullet, link = record_with_bullet(), record_with_link(("docs/decisions",))
+            chosen = (accepted_record(), bullet[0] if bullet else None, link[0] if link else None)
+            for plants, record in zip(("immutability", "bullet edit", "link repair"), chosen, strict=True):
+                if record == decoy:
+                    failures += wrong(f"the {plants} plants chose {'a staged' if staged else 'an untracked'} record, whose edit the immutability check cannot see")
+        finally:
+            untrack(rel)
+            decoy.unlink(missing_ok=True)
+    return failures
 
 
 def prove_link_repair() -> int:
-    """A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails; the plants land on a record git tracks."""
-    failures = prove_tracked_choice(("docs/decisions",))
+    """A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails; the plants land on a record the last commit holds."""
+    failures = 0
     found = record_with_link(("docs/decisions",))
     if found is None:
-        print("link repair plants skipped: no tracked record of this project's own carries a relative link")
+        print("link repair plants skipped: the last commit holds no record of this project's own that carries a relative link")
         return failures
     record, target = found
     original = record.read_bytes()
@@ -3532,6 +3555,7 @@ INDEX_PROOFS = (
     prove_nested_project,
     prove_overlay_guide,
     prove_spelling_reach,
+    prove_landed_choice,
 )
 
 
@@ -3889,6 +3913,7 @@ def selftest() -> int:
         prove_spelling_reach,
         prove_refused_index,
         prove_ignored_term,
+        prove_landed_choice,
         prove_immutability,
         prove_bullet_edit,
         prove_link_repair,

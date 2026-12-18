@@ -1124,14 +1124,41 @@ function proveSpellingRuns() {
   }
 }
 
+/**
+ * The names of the records of the project's own that the last commit holds, in order. The immutability check reads
+ * an edit to a record as a change against the last commit, so a record that commit does not hold, one git does not
+ * track or one that is only staged, has no change for it to refuse, and a plant on one proves nothing.
+ */
+function landedRecords() {
+  const held = new Set(git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", "docs/decisions").split("\0").filter(Boolean).map((rel) => rel.split("/").pop()));
+  return readdirSync(join(ROOT, "docs", "decisions")).sort().filter((name) => name.endsWith(".md") && held.has(name));
+}
+
+/** The text of one record of the project's own. */
+function recordText(name) {
+  return readFileSync(join(ROOT, "docs", "decisions", name), "utf-8");
+}
+
+/** The lowest-numbered accepted record of the project's own that the last commit holds, read with either line ending, or undefined. */
+function acceptedRecord() {
+  return landedRecords().find((name) => /\r?\nStatus: Accepted\r?\n/.test(recordText(name)));
+}
+
+/** The first accepted record of the project's own that the last commit holds and that carries a list line, with that line, or null. */
+function recordWithBullet() {
+  for (const name of landedRecords()) {
+    const text = recordText(name);
+    const bullet = text.split(/\r?\n/).find((line) => line.startsWith("- "));
+    if (/\r?\nStatus: Accepted\r?\n/.test(text) && bullet !== undefined) return [name, bullet];
+  }
+  return null;
+}
+
 function proveImmutability() {
   const folder = join(ROOT, "docs", "decisions");
-  // The record edited is one git tracks, read with either line ending, because an untracked record a script has
-  // just written has no diff for the audit to refuse, and a Windows checkout keeps carriage returns.
-  const tracked = new Set(git("ls-files", "-z", "--", "docs/decisions").split("\0").filter(Boolean).map((rel) => rel.split("/").pop()));
-  const name = readdirSync(folder).sort().find((entry) => tracked.has(entry) && /\r?\nStatus: Accepted\r?\n/.test(readFileSync(join(folder, entry), "utf-8")));
+  const name = acceptedRecord();
   if (!name) {
-    console.log("immutability plants skipped: no accepted record of this project's own to plant on");
+    console.log("immutability plants skipped: the last commit holds no accepted record of this project's own to plant on");
     return;
   }
   const path = join(folder, name);
@@ -1148,24 +1175,20 @@ function proveImmutability() {
 
 /** One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header. */
 function proveBulletEdit() {
-  const folder = join(ROOT, "docs", "decisions");
-  const tracked = new Set(git("ls-files", "-z", "--", "docs/decisions").split("\0").filter(Boolean).map((rel) => rel.split("/").pop()));
-  for (const name of readdirSync(folder).sort()) {
-    if (!tracked.has(name)) continue;
-    const path = join(folder, name);
-    const original = readFileSync(path);
-    const text = original.toString("utf-8");
-    const bullet = text.split(/\r?\n/).find((line) => line.startsWith("- "));
-    if (!/\r?\nStatus: Accepted\r?\n/.test(text) || bullet === undefined) continue;
-    try {
-      writeFileSync(path, Buffer.from(text.replace(bullet, `${bullet} planted`)));
-      expect(audit(), "edited beyond its Status line", `a bullet edit to ${name}`);
-    } finally {
-      writeFileSync(path, original);
-    }
+  const found = recordWithBullet();
+  if (found === null) {
+    console.log("bullet edit plant skipped: the last commit holds no accepted record of this project's own that carries a list line");
     return;
   }
-  console.log("bullet edit plant skipped: no accepted record of this project's own carries a list line");
+  const [name, bullet] = found;
+  const path = join(ROOT, "docs", "decisions", name);
+  const original = readFileSync(path);
+  try {
+    writeFileSync(path, Buffer.from(original.toString("utf-8").replace(bullet, `${bullet} planted`)));
+    expect(audit(), "edited beyond its Status line", `a bullet edit to ${name}`);
+  } finally {
+    writeFileSync(path, original);
+  }
 }
 
 /**
@@ -1183,16 +1206,11 @@ function bodyLink(text) {
   return null;
 }
 
-/** The first record of the project's own with a relative link outside its Status line, with that link's target, or null. */
-// An untracked record is invisible to the immutability check, which reads records through git,
-// so a plant on one proves nothing and the choice passes such a record over.
+/** The first record of the project's own that the last commit holds with a relative link outside its Status line, with that link's target, or null. */
 function recordWithLink() {
-  const folder = join(ROOT, "docs", "decisions");
-  const tracked = new Set(git("ls-files", "-z", "--", "docs/decisions").split("\0").filter(Boolean).map((rel) => rel.split("/").pop()));
-  for (const name of readdirSync(folder).sort()) {
-    if (!name.endsWith(".md") || !tracked.has(name)) continue;
-    const target = bodyLink(readFileSync(join(folder, name), "utf-8"));
-    if (target !== null) return [join(folder, name), name, target];
+  for (const name of landedRecords()) {
+    const target = bodyLink(recordText(name));
+    if (target !== null) return [join(ROOT, "docs", "decisions", name), name, target];
   }
   return null;
 }
@@ -1256,24 +1274,30 @@ function proveIgnoredLink() {
   }
 }
 
-/** A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails. */
-/** An untracked record with a link, sorting before every real one, is never the record the link plants choose. */
-function proveTrackedChoice() {
-  const rel = "docs/decisions/0000-planted-untracked-link.md";
-  plant(rel, "# 0000. Planted untracked link\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nSee [the map](../ARCHITECTURE.md).\n");
-  try {
-    const chosen = recordWithLink();
-    if (chosen !== null && chosen[1] === "0000-planted-untracked-link.md") wrong("the link repair plants chose an untracked record, which the immutability check cannot see");
-  } finally {
-    unplant(rel);
+/** A record the last commit does not hold, untracked or entered in the index alone, sorting before every real one, is never the record an immutability plant chooses. */
+function proveLandedChoice() {
+  for (const [name, staged] of [["0000-planted-untracked-record.md", false], ["0000-planted-staged-record.md", true]]) {
+    const rel = `docs/decisions/${name}`;
+    try {
+      // Accepted, with a list line and a relative link, so each of the three choices would take it.
+      plant(rel, "# 0000. Planted\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\n- See [the map](../ARCHITECTURE.md).\n");
+      if (staged) track(rel);
+      const chosen = [["immutability", acceptedRecord()], ["bullet edit", recordWithBullet()?.[0]], ["link repair", recordWithLink()?.[1]]];
+      for (const [plants, record] of chosen) {
+        if (record === name) wrong(`the ${plants} plants chose ${staged ? "a staged" : "an untracked"} record, whose edit the immutability check cannot see`);
+      }
+    } finally {
+      untrack(rel);
+      unplant(rel);
+    }
   }
 }
 
+/** A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails; the plants land on a record the last commit holds. */
 function proveLinkRepair() {
-  proveTrackedChoice();
   const found = recordWithLink();
   if (found === null) {
-    console.log("link repair plants skipped: no tracked record of this project's own carries a relative link");
+    console.log("link repair plants skipped: the last commit holds no record of this project's own that carries a relative link");
     return;
   }
   const [path, name, target] = found;
@@ -1489,7 +1513,7 @@ function proveRefusedIndex() {
   const scratch = mkdtempSync(join(tmpdir(), "planted-index-"));
   process.env.GIT_INDEX_FILE = join(scratch, "absent", "index");
   try {
-    for (const proof of [proveTrackedPlants, proveOwnedCitationLine, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveOverlayGuide, proveSpellingReach]) {
+    for (const proof of [proveTrackedPlants, proveOwnedCitationLine, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveOverlayGuide, proveSpellingReach, proveLandedChoice]) {
       if (!stopsOrSkips(proof)) wrong(`${proof.name} judged a plant the index never held`);
     }
   } finally {
@@ -1677,5 +1701,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));
