@@ -136,7 +136,9 @@ jobs:
           python -m pip install ruff mypy
           # The edition tool is one text. The artifact seats lint it under their own configuration, whose security
           # rules its suppressions answer; no such rule is enabled here, so on the host's copy they read as unused.
-          ruff check --isolated --preview --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/cut_edition.py' = ['RUF100']}" scripts Quiver/scripts
+          # Preview is on for the nesting-depth rule alone, as in the seats' settings. explicit-preview-rules keeps
+          # every other experimental rule of the newest ruff, which this job installs, out of the selection.
+          ruff check --isolated --preview --config "lint.explicit-preview-rules = true" --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/cut_edition.py' = ['RUF100']}" scripts Quiver/scripts
           mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/rehearse_adoption.py scripts/take_chain.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py
 
   # The audits are proven where they run. A child is built from each template, shaped the way
