@@ -29,42 +29,23 @@ The demo asks a small, genuinely empirical question: when many monetary amounts 
 ## Project Structure
 
 ```text
-Quiver/
-  AGENTS.md              The entry point, its commands, and the documentation index.
-  STATE.md               What is in flight, queued, deferred, or blocked.
-  docs/
-    QUESTIONS.md         The aim, the numbered questions, and their open conjectures.
-    ARCHITECTURE.md      The map of the inquiry.
-    BIBLIOGRAPHY.md      Every consulted work, cited by key.
-    CONVENTIONS.md       The frozen documentation rulebook.
-    LIVING.md            The rulebook's rules for living documents.
-    RECORDS.md           The rulebook's rules for records.
-    REVIEWS.md           The rulebook's rules for review records and logs.
-    SOURCES.md           The rulebook's rules for the bibliography.
-    PROSE.md             The prose law.
-    RULES.md             The hard rules of the tree.
-    CONDUCT.md           The hard rules of conduct.
-    LANDING.md           The hard rules of landing.
-    GATE.md              The delivery gate.
-    PASSES.md            Running a review pass.
-    METHOD.md            The method of a pass, seed to screening.
-    FOLD.md              The method of a pass, checks to record.
-    ADOPTION.md          Adopting this style and re-aligning.
-    REPORTING.md         The upstream report.
-    INVARIANTS.md        What must stay true about the inquiry layer, each claim with its holder and rung.
-    BASELINE.md          The repository baseline.
-    decisions/           Immutable decision records.
-    claims/              Immutable claim records, the inquiry's knowledge.
-    reviews/             Immutable records of each pass over the literature.
-    screening/           Immutable screening logs, one per reader of a pass.
-    arrows/              One living manifest per arrow.
-  arrows/
-    coinwise/            A Keel-style library arrow, whole and under Keel's law.
-  scripts/
-    audit_inquiry.py     The mechanical half of the rules, with a selftest.
-    cut_edition.py       The edition tool, which cuts the tree a public repository receives.
-  util_resources/
-    searches/            The raw exports a pass's searches returned, declared generated.
+quiver/
+├── arrows/                     # Complete instances of the artifact styles, each whole and under its own law
+│   └── coinwise/               # A Keel-style library arrow, the demo's one arrow
+│
+├── docs/                       # The inquiry's documents (the map lives at docs/ARCHITECTURE.md)
+│   ├── QUESTIONS.md            # The aim, the numbered questions, and their open conjectures
+│   ├── BIBLIOGRAPHY.md         # Every consulted work, cited by key
+│   ├── claims/                 # Immutable claim records, the inquiry's knowledge
+│   ├── reviews/                # Immutable records of each pass over the literature
+│   ├── screening/              # Immutable screening logs, one per reader of a pass
+│   ├── arrows/                 # One living manifest per arrow
+│   └── decisions/              # Immutable decision records
+│
+├── scripts/                    # Tracked repository tooling (the inquiry audit, the edition tool)
+├── util_resources/             # Tracked assets (the raw exports a pass's searches returned)
+├── AGENTS.md                   # Agent entry point and the documentation index
+└── STATE.md                    # Living project state
 ```
 
 ## Key Features
