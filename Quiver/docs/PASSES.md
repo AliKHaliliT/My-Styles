@@ -56,7 +56,7 @@ A pass of the family writes a line in its chain for every block of the systemati
 
 ## A custom pass
 
-Where no type fits the purpose, the pass is custom. It chains any blocks the rulebook names, in the order the purpose needs, with Scope, Checks and Fold among them as in every chain, and no block of its own making, and it may say only what those blocks bought. A custom chain that keeps being needed is a type the rulebook lacks, and a project that finds one reports it upstream as [REPORTING.md](REPORTING.md) provides, because a type is added inside the template and never in a project built from it.
+Where no type fits the purpose, the pass is custom. It chains any blocks the rulebook names, in the order the purpose needs, with Scope, Checks and Fold among them as in every chain, and no block of its own making, and it may say only what those blocks bought. A custom chain that keeps being needed is a type the rulebook lacks, and a project that finds one reports it upstream as [REPORTING.md](REPORTING.md) provides, because a type is added inside the template and never in a project built from it. The audit advises when a custom pass that has not landed runs the blocks another custom pass ran, and whether the two served one purpose is the writer's to say.
 
 ## Before a pass begins
 

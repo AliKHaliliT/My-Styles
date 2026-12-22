@@ -2350,6 +2350,44 @@ def advise_shallow_reads(advice: list[str], root: Path) -> None:
                 )
 
 
+def custom_chains(folder: Path) -> dict[frozenset[str], list[str]]:
+    """The blocks each custom pass ran or handed over, whatever their order, with the passes that ran exactly those."""
+    ran: dict[frozenset[str], list[str]] = {}
+    for path in sorted(folder.glob("*.md")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        named = PATH_LINE.search(text)
+        if named is not None and named.group(1) == "custom":
+            blocks = frozenset(name for name, state, _ in chain_of(text) if state in DONE)
+            ran.setdefault(blocks, []).append(f"docs/reviews/{path.name}")
+    return ran
+
+
+def repeated_custom_chains(folder: Path, unlanded: set[str]) -> list[str]:
+    """One piece of advice for each custom pass among the unlanded whose blocks another custom pass ran."""
+    found: list[str] = []
+    for blocks, passes in custom_chains(folder).items():
+        for rel in passes:
+            others = [other for other in passes if other != rel]
+            if others and rel in unlanded:
+                found.append(
+                    f"{rel}: runs the custom chain {', '.join(block for block in BLOCKS if block in blocks)}, which {' and '.join(others)} ran as well;"
+                    " a custom chain that keeps being needed is a type the rulebook lacks, which a project reports upstream"
+                    " as docs/REPORTING.md provides and the template adds"
+                )
+    return found
+
+
+def advise_custom_chains(advice: list[str], root: Path) -> None:
+    """A custom pass main does not hold yet that runs the blocks another custom pass ran is advised, and never gated.
+
+    Whether two passes served one purpose is the writer's verdict, so the audit names the repeat
+    while the change that brings the pass can still answer it, and falls silent once the pass
+    has landed, because a record is not edited.
+    """
+    if root == ROOT:
+        advice.extend(repeated_custom_chains(root / "docs/reviews", set(unlanded_records())))
+
+
 # A workflow's comment, from a number sign at the line's start or after a space to the line's end, which names
 # nothing a runner reads, and the words of the finding for a folder no workflow names.
 WORKFLOW_COMMENT = re.compile(r"(?:^|\s)#.*$")
@@ -2597,6 +2635,7 @@ CHECK_NEEDS = (
     ("check_reviews", "docs/reviews"),
     ("check_path_menu", "docs/PASSES.md"),
     ("advise_shallow_reads", "docs/reviews"),
+    ("advise_custom_chains", "docs/reviews"),
     ("check_bibliography", "docs/BIBLIOGRAPHY.md"),
     ("advise_standing", "docs/BIBLIOGRAPHY.md"),
     ("check_arrows", "docs/arrows"),
@@ -2703,6 +2742,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_key_form(problems, root)
     check_bibliography(problems, root)
     advise_shallow_reads(advice, root)
+    advise_custom_chains(advice, root)
     advise_standing(advice, root)
     advise_unchecked_preprints(advice, root)
     check_arrows(problems, root)
@@ -3427,6 +3467,109 @@ def expect_shallow_advice(claim_name: str, wanted: bool, wrong: str, named: str 
         return 0
     print(f"WRONG: {wrong}, {found}")
     return 1
+
+
+# What each plant adds to the chain of the second of two custom passes, and whether the pair is advised.
+RAN_MORE = "- Fetch: ran by the agent, one copy.\n"
+HANDED_MORE = "- Fetch: handed to the owner, returned, one copy.\n"
+WAITING_MORE = "- Fetch: handed to the owner, pending, one copy.\n"
+SKIPPED_MORE = "- Fetch: skipped, the copy was in hand.\n"
+# The blocks the planted custom passes ran, as the advice names them, in the rulebook's order whatever the order of their lines.
+CUSTOM_RAN = "runs the custom chain Scope, Read, Checks, Fold, which"
+CUSTOM_PLANTS = [
+    ("", True, "two custom passes that ran the same blocks were not advised"),
+    (RAN_MORE, False, "a custom pass that ran one block more was advised"),
+    (HANDED_MORE, False, "a custom pass that handed one block more to the owner was advised"),
+    (WAITING_MORE, False, "a block a custom pass handed over and still waits for was not counted among its blocks"),
+    (SKIPPED_MORE, True, "a block a custom pass skipped was counted as a block it ran"),
+]
+
+
+def planted_custom(extra: str = "", path: str = "custom") -> str:
+    """The well-formed reading under another type's name, with one more line in its chain where one is given."""
+    return REVIEW_TEMPLATE.replace("Path: reading", f"Path: {path}").replace(READ_LINE, READ_LINE + extra)
+
+
+def prove_custom_chain_advice() -> int:
+    """A custom pass main does not hold that runs the blocks another custom pass ran is advised, and nothing else is.
+
+    A pass alone, a pass that ran or handed over one block more, and a pass of another type with
+    the same blocks are passed over, a skipped block is no block run, the order of the lines
+    decides nothing, and a pass main already holds is never advised, which the proof shows by
+    naming which of the two is unlanded.
+    """
+    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
+    original = bibliography.read_bytes() if bibliography.exists() else None
+    bibliography.write_bytes((original or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY)
+    reviews = ROOT / "docs/reviews"
+    reviews_existed = reviews.exists()
+    reviews.mkdir(exist_ok=True)
+    first = reviews / "2026-01-01-planted-first-custom.md"
+    second = reviews / "2026-01-02-planted-second-custom.md"
+    failures = 0
+    try:
+        first.write_text(planted_custom(), encoding="utf-8")
+        failures += expect_custom_advice([], "a custom pass alone was advised")
+        for extra, advised, wrong in CUSTOM_PLANTS:
+            second.write_text(planted_custom(extra), encoding="utf-8")
+            failures += expect_custom_advice([first.name, second.name] if advised else [], wrong)
+        second.write_text(planted_custom(path="reading"), encoding="utf-8")
+        failures += expect_custom_advice([], "a reading that ran a custom pass's blocks was advised")
+        second.write_text(planted_custom().replace(READ_LINE, "").replace("- Fold:", READ_LINE + "- Fold:"), encoding="utf-8")
+        failures += expect_custom_advice([first.name, second.name], "the same blocks in another order were not advised")
+        failures += expect_landed_silence(reviews, first.name, second.name)
+        failures += expect_other_tree_unread(first, second)
+    finally:
+        for path in (first, second):
+            path.unlink(missing_ok=True)
+        if original is None:
+            bibliography.unlink()
+        else:
+            bibliography.write_bytes(original)
+        if not reviews_existed and not any(reviews.iterdir()):
+            reviews.rmdir()
+    return failures
+
+
+def expect_custom_advice(names: list[str], wrong: str) -> int:
+    """Whether the audit advises exactly the named passes about a custom chain, each line opening with its own pass and naming the other, one failure otherwise."""
+    found = sorted(a for a in run(ROOT)[1] if "runs the custom chain" in a)
+    opened = [name for name, line in zip(names, found, strict=False) if line.startswith(f"docs/reviews/{name}:")]
+    if len(found) == len(names) == len(opened) and all(other in line and CUSTOM_RAN in line for line in found for other in names):
+        return 0
+    print(f"WRONG: {wrong}, {found}")
+    return 1
+
+
+def expect_landed_silence(reviews: Path, first: str, second: str) -> int:
+    """Of two custom passes with the same blocks only the unlanded are advised, so the pair is silent once both have landed."""
+    one, other = f"docs/reviews/{first}", f"docs/reviews/{second}"
+    wanted: tuple[tuple[set[str], int], ...] = (({one, other}, 2), ({other}, 1), ({one}, 1), (set(), 0))
+    failures = 0
+    for unlanded, count in wanted:
+        found = repeated_custom_chains(reviews, unlanded)
+        if len(found) != count or any(not line.startswith(tuple(f"{rel}:" for rel in unlanded)) for line in found):
+            print(f"WRONG: with {sorted(unlanded)} unlanded, the custom chain was advised as {found}")
+            failures += 1
+    return failures
+
+
+def expect_other_tree_unread(first: Path, second: Path) -> int:
+    """Another tree is never read against this tree's history: with no passes it names the advisory as not run, and holding the same two passes it is advised of nothing."""
+    with tempfile.TemporaryDirectory() as scratch:
+        other = Path(scratch)
+        if not any("advise_custom_chains did not run" in line for line in unrun_checks(other)):
+            print("WRONG: a tree with no passes did not name the custom-chain advisory as not run")
+            return 1
+        (other / "docs/reviews").mkdir(parents=True)
+        for path in (first, second):
+            (other / "docs/reviews" / path.name).write_bytes(path.read_bytes())
+        advice: list[str] = []
+        advise_custom_chains(advice, other)
+        if advice:
+            print(f"WRONG: another tree's custom passes were advised against this tree's history, {advice}")
+            return 1
+    return 0
 
 
 # A bibliography the standing plants rewrite for their run, restored byte for byte afterwards.
@@ -5571,6 +5714,7 @@ def selftest() -> int:
         prove_menu_plants,
         prove_question_plants,
         prove_shallow_read_advice,
+        prove_custom_chain_advice,
         prove_standing_plants,
         prove_movement,
         prove_quiet_move,

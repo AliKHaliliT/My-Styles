@@ -30,6 +30,7 @@ What must stay true about this product, one row per claim, each bound to the hol
 | A screening log added from the rule's arrival opens with the header, names a reason for every exclusion, and leaves a record unsure at the abstract stage alone. | `scripts/audit_inquiry.py` "check_screening_logs" | impossible |
 | An arrow's suite never checks a claim, and the audit never reaches into an arrow. | review | review |
 | Read evidence no pass took from the whole work is named on every run while a Supported claim rests on it. | `scripts/audit_inquiry.py` "advise_shallow_reads" | advised |
+| A custom pass that runs the blocks another custom pass ran is named before it lands. | `scripts/audit_inquiry.py` "advise_custom_chains" | advised |
 | A Supported claim resting on a work below the declared evidence floor is named on every run. | `scripts/audit_inquiry.py` "advise_standing" | advised |
 | A key outside the form is named where it stands, a bullet of the bibliography that is no entry and bracketed text shaped like a key, in a living document always and in a record from the rule's arrival. | `scripts/audit_inquiry.py` "check_key_form" | impossible |
 | A Supported claim resting on a work whose entry says retracted is named on every run, floor or none. | `scripts/audit_inquiry.py` "retracted since it was entered" | advised |
