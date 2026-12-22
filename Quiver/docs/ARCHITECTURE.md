@@ -63,4 +63,4 @@ The map says where things live; these files say how they read. An artifact of a 
 - A decision record: `docs/decisions/0009-advise-only-on-movement-that-can-move-a-number.md`.
 - An arrow manifest: `docs/arrows/coinwise.md`.
 - The aim and the questions, each with its decomposition: `docs/QUESTIONS.md`.
-- A review pass record: `docs/reviews/2026-09-30-endings-of-retail-prices-in-one-index.md`.
+- A review pass record: `docs/reviews/2026-12-22-the-tie-rule-s-drift-among-prior-work.md`.

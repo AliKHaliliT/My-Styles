@@ -29,6 +29,13 @@ kind a maintainer decides by recollection unless someone runs it.
   and what the evidence supports is held in
   [claim 0009, Half even cancels the drift that half up accumulates](claims/0009-half-even-cancels-the-drift-that-half-up-accumulates.md).
   The experiment lives in the [coinwise](../arrows/coinwise/) arrow.
+- Placed among prior work. What three works read in full establish is held
+  in
+  [claim 0022, Three works show the drift, not its size in a rounded total](claims/0022-three-works-show-the-drift-not-its-size-in-a-rounded-total.md),
+  and that no work found sizes the drift in a rounded total is conjectured
+  in
+  [claim 0023, No work found sizes the tie rule's drift in a rounded total](claims/0023-no-work-found-sizes-the-tie-rule-s-drift-in-a-rounded-total.md),
+  which waits on four works a person must bring.
 - Constrained by what a runtime already does. Two runtimes default to
   opposite tie rules, held in
   [claim 0010, Two runtimes default to opposite tie rules](claims/0010-two-runtimes-default-to-opposite-tie-rules.md),

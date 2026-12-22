@@ -9,8 +9,13 @@ Evidence floor: grey, first tier
 
 - **goldberg1991**: Goldberg, David. 1991. "What Every Computer Scientist
   Should Know About Floating-Point Arithmetic." ACM Computing Surveys, volume
-  23, number 1, pages 5 to 48. Read for why error compounds under repeated
-  rounding and accumulation.
+  23, number 1, pages 5 to 48. Read whole on 2026-12-22 in the edited reprint
+  that stands as Appendix D of the Numerical Computation Guide Oracle
+  publishes, which carries none of the journal's pages and closes with a
+  section by another hand that is no part of the paper, for its account of
+  halfway cases, the theorem of Reiser and Knuth it states, and its example
+  of a number that drifts under round up and stands still under round to
+  even.
   Source: reviewed.
 - **ieee754-2019**: IEEE. 2019. IEEE Standard for Floating-Point Arithmetic.
   IEEE Std 754-2019, revision of IEEE 754-2008. Read for the definition of the
@@ -731,3 +736,81 @@ Evidence floor: grey, first tier
   invoice, the total invoice rule and the taxable supply rule, and the
   statement that a supplier and its customers need not use the same rule.
   Source: grey, first tier.
+- **arar2022**: El Arar, El-Mehdi, Devan Sohier, Pablo de Oliveira Castro, and
+  Eric Petit. 2022. "The Positive Effects of Stochastic Rounding in Numerical
+  Algorithms." 2022 IEEE 29th Symposium on Computer Arithmetic (ARITH), pages
+  58 to 65. Read whole on 2026-12-22 in the authors' preprint, arXiv
+  2207.03837, version 1 of 8 July 2022, the published text not compared, for
+  the bias of two stochastic rounding modes and of round to nearest across the
+  additions of a running sum, and the probabilistic bound it proves for
+  Horner's rule.
+  Source: reviewed.
+- **schneeweiss2006**: Schneeweiss, Hans, John Komlos, and A. S. Ahmad. 2006.
+  "Symmetric and Asymmetric Rounding." Discussion Paper 479,
+  Sonderforschungsbereich 386, Ludwig-Maximilians-Universität München. Read
+  whole on 2026-12-22 in the copy deposited at EconStor, whose pages the
+  claims cite, for its review of what rounding does to the moments of
+  continuous data, the conditions of Sheppard's correction, its one sentence
+  on the tie, and the unequal intervals it calls asymmetric rounding; its
+  revised form is the article of 2010 entered next.
+  Source: preprint, checked 2026-12-22.
+- **schneeweiss2010**: Schneeweiss, Hans, John Komlos, and A. S. Ahmad. 2010.
+  "Symmetric and asymmetric rounding: a review and some new results." AStA
+  Advances in Statistical Analysis, volume 94, number 3, pages 247 to 271.
+  Known through its report of 2006, entered above, and not opened, the
+  publisher's page asking for a sign-in.
+  Source: reviewed.
+- **reiser1975**: Reiser, John F., and Donald E. Knuth. 1975. "Evading the
+  Drift in Floating-Point Addition." Information Processing Letters, volume 3,
+  number 3, pages 84 to 87. Known through the survey that states its theorem
+  and its example, and not opened, the publisher refusing scripted readers;
+  the index lists an erratum to it in the same journal and year.
+  Source: reviewed.
+- **olofsson2012**: Olofsson, Per, Parisa Mokarami, Karin Källén, and Nana
+  Wiberg. 2012. "How mathematics warp biology: round-off of umbilical cord
+  blood gas case value decimals distorts calculation of metabolic acidosis at
+  birth." Acta Obstetricia et Gynecologica Scandinavica, volume 91, number 1,
+  pages 39 to 43, published online in October 2011. Read at abstract depth,
+  for the count of diagnoses that change when 18,831 measured values are
+  rounded under round half up and under round to half even; the publisher's
+  open copy refused scripted readers.
+  Source: reviewed.
+- **manchuri2026**: Manchuri, Bhaskar. 2026. "A Multi-Scale Monetary Precision
+  Framework for Distributed Banking Systems." 2026 ASU International
+  Conference in Emerging Technologies for Sustainability and Intelligent
+  Systems (ICETSIS), pages 286 to 293. Read at abstract depth, for the
+  rounding drift it names between the scales at which a banking system holds
+  money and the cut in cumulative drift it reports on a synthetic workload;
+  the index lists no open copy of it.
+  Source: reviewed.
+- **croci2022**: Croci, Matteo, Massimiliano Fasi, Nicholas J. Higham, Theo
+  Mary, and Mantas Mikaitis. 2022. "Stochastic rounding: implementation, error
+  analysis and applications." Royal Society Open Science, volume 9, number 3,
+  article 211631. Read at abstract depth, for its survey of a rounding mode
+  that is unbiased by construction and of the error bounds it gives a sum.
+  Source: reviewed.
+- **arar2026**: El Arar, El-Mehdi, Massimiliano Fasi, Silviu-Ioan Filip, and
+  Mantas Mikaitis. 2026. "What is New in Stochastic Rounding: a Survey on
+  Theory, Hardware, and Applications." Preprint, arXiv 2603.06060, version 2
+  of 3 July 2026. Read at abstract depth, for its update of the survey of 2022
+  over the four years since.
+  Source: preprint, checked 2026-12-22.
+- **villalbamoreno2018**: Villalba-Moreno, Julio, Javier Hormigo, and Sonia
+  Gonzalez-Navarro. 2018. "Unbiased Rounding for HUB Floating-Point Addition."
+  IEEE Transactions on Computers, volume 67, number 9, pages 1359 to 1365.
+  Read at abstract depth, for the bias a tie leaves in a number format that
+  rounds by truncation and the two designs that remove it.
+  Source: reviewed.
+- **cowlishaw2003**: Cowlishaw, M. F. 2003. "Decimal Floating-Point: Algorism
+  for Computers." Proceedings of the 16th IEEE Symposium on Computer
+  Arithmetic, pages 104 to 111. Read at abstract depth, for the case that
+  commercial applications need a decimal arithmetic whose results match the
+  rules of human calculation; the index dates it 2004 and its registry names
+  the symposium of 2003.
+  Source: reviewed.
+- **spiteri2023**: Spiteri, Trevor. 2023. "Compensating for Bias due to
+  Rounding for Fixed-Point FFT." 2023 European Conference on Communication
+  Systems (ECCS), pages 1 to 5. Read at abstract depth, for the bias that
+  rounding down at every stage of a fixed-point transform accumulates and the
+  convergent rounding used against it.
+  Source: reviewed.
