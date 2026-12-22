@@ -65,9 +65,52 @@ CLAIM_STATUS = re.compile(r"^Status: (Conjecture|Supported|Refuted|Stale|Superse
 DECISION_STATUS = re.compile(r"^Status: (Accepted|Superseded by .+)$")
 RECORD_NAME = re.compile(r"^\d{4}-[a-z0-9-]+\.md$")
 DATED_RECORD_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$")
-REVIEW_SECTIONS = ("## Slice", "## Boundary", "## Method", "## Stages", "## Found", "## Changed", "## Left out")
-REVIEW_STAGES = ("Scouting", "Enumeration", "Checks", "Completeness review", "Fold", "Resolution")
-STAGE_LINE = re.compile(r"^- (Scouting|Enumeration|Checks|Completeness review|Fold|Resolution): (ran|collapsed)\b(.*)$", re.MULTILINE)
+# A pass names its type on its Path line and lists the blocks it ran in its Chain, one line for each with who ran
+# it, so the record shows what was done and the name on it is a claim the chain can be held to.
+REVIEW_SECTIONS = ("## Slice", "## Chain", "## Found", "## Changed", "## Left out")
+PATH_LINE = re.compile(r"^Path: (.+?)\s*$", re.MULTILINE)
+BLOCKS = (
+    "Scope", "Seeds", "Reviews", "Citations", "Quick search", "Triage", "Grey scan", "String search", "Screen",
+    "Second reader", "Completeness check", "Fetch", "Read", "Novelty hunt", "Checks", "Fold",
+)
+EVERY_CHAIN = ("Scope", "Checks", "Fold")
+CHAIN_LINE = re.compile(r"^- ([^:\n]+): (.*)$", re.MULTILINE)
+# The states a line of the chain may open with, each under the word the checks know it by: who ran the block, the
+# owner or the agent, roles and never names, that it was handed to the owner and came back or is still out, or
+# that a pass of the systematic family skipped it, with the reason.
+SKIPPED = "skipped"
+STATES = (
+    ("owner", "ran by the owner"), ("agent", "ran by the agent"),
+    ("returned", "handed to the owner, returned"), ("pending", "handed to the owner, pending"), ("skipped", SKIPPED),
+)
+STATE_WORDS = "ran by the owner, ran by the agent, handed to the owner, returned, handed to the owner, pending, or skipped, with its reason"
+DONE = ("owner", "agent", "returned", "pending")
+FINISHED = ("owner", "agent", "returned")
+# Each type's core, the blocks a pass of that type cannot go without, a group of two being either of them. The
+# guide of a pass lists the same table for a person, and check_path_menu holds the two to each other.
+RAPID_CORE: tuple[tuple[str, ...], ...] = (("Reviews",), ("Seeds",), ("String search",), ("Screen",), ("Read",))
+SYSTEMATIC_CORE: tuple[tuple[str, ...], ...] = (*RAPID_CORE, ("Second reader",), ("Citations",), ("Completeness check",))
+CORES: dict[str, tuple[tuple[str, ...], ...]] = {
+    "reading": (("Read",),),
+    "novelty check": (("Citations", "Quick search"), ("Read",), ("Novelty hunt",)),
+    "feasibility scan": (("Reviews",), ("Quick search",), ("Triage",), ("Read",)),
+    "paper review": (("Seeds",), ("Reviews",), ("Citations",), ("Quick search",), ("Triage",), ("Read",), ("Novelty hunt",)),
+    "tertiary review": RAPID_CORE,
+    "rapid review": RAPID_CORE,
+    "mapping study": RAPID_CORE,
+    "multivocal review": (*RAPID_CORE, ("Grey scan",)),
+    "systematic review": SYSTEMATIC_CORE,
+    "custom": (),
+}
+# The systematic family, each of whose passes writes a line for every block of the systematic core, and the two
+# of its types that write Found as a table of facets.
+FAMILY = ("tertiary review", "rapid review", "mapping study", "multivocal review", "systematic review")
+TABLED = ("mapping study", "multivocal review")
+# A row of the guide's table of types: the type, when it is asked for, its core and what it may say.
+MENU_ROW = re.compile(r"^\| ((?!Type \|)[A-Z][a-z]+(?: [a-z]+)?) \| [^|]* \| ([^|]*?) \| [^|]* \|\s*$", re.MULTILINE)
+# The sentence that dates the chain rule in history, so the shape binds a pass added from the commit that carries
+# it on and never a pass that landed before it, which keeps the shape it was written in.
+CHAIN_SCOPE = "review passes held to a type and a chain of blocks from the rule's arrival on"
 COMPLETENESS = re.compile(r"^Completeness: (exhausted|judgment)\s*$", re.MULTILINE)
 # The depth a pass read a work at, one word beside its key on its own line of Found: full where the
 # work itself was opened and read for the slice, abstract where only an abstract, a summary or a
@@ -76,17 +119,17 @@ DEPTH_LINE = re.compile(r"^- \[([a-z][a-z0-9]*[0-9]{4}[a-z]?|[a-z][a-z0-9]*-[0-9
 # The same mark in a table row, the key and its depth in the first two cells, where a pass classified
 # what it found and the further columns carry the facets.
 DEPTH_ROW = re.compile(r"^\| \[([a-z][a-z0-9]*[0-9]{4}[a-z]?|[a-z][a-z0-9]*-[0-9]{4})\] \| (full|abstract|secondary) \|", re.MULTILINE)
-# The sentence that dates the depth rule in history, so the shape binds a pass added from the commit
-# that carries it on and never the pass that landed before it.
-DEPTH_SCOPE = "review passes held to a depth word beside every key in Found from the rule's arrival on"
+# A row of a classification, the key and its depth followed by at least one facet.
+FACET_ROW = re.compile(DEPTH_ROW.pattern + r" *[^|\s][^|]*\|", re.MULTILINE)
 # The funnel a pass counts in its Boundary, from the records a search returned to the works read in full,
 # never rising, its last two numbers agreeing with the keys Found names and marks full.
 FLOW = re.compile(r"^Flow: retrieved (\d+), screened (\d+), entered (\d+), read in full (\d+)\s*$", re.MULTILINE)
-FLOW_SCOPE = "review passes held to a funnel line in Boundary from the rule's arrival on"
-# A seeds line names the works a pass fixed as relevant before any string ran and how many of them the
-# strings found, so a search is measured by what it was known to owe; a pass that ran no string says none.
-SEEDS = re.compile(r"^Seeds: (none|(\d+) fixed, (\d+) indexed, (\d+) found(.*))\s*$", re.MULTILINE)
-SEEDS_SCOPE = "review passes held to a seeds line in Boundary from the rule's arrival on"
+UNCOUNTED = "a funnel is counted by a string search that was screened"
+# The seeds line names the works a pass knew to be relevant before it searched. Where a string search ran they
+# test it, and the line counts those fixed, those the indexes hold and those the strings found, so a search is
+# measured by what it was known to owe.
+SEEDS_NAMED = re.compile(r"^Seeds: (\d+) named(.*)$", re.MULTILINE)
+SEEDS_TESTED = re.compile(r"^Seeds: (\d+) fixed, (\d+) indexed, (\d+) found(.*)$", re.MULTILINE)
 # A seed read whole and found to fail the criteria was mis-chosen; its key carries this mark in the seeds
 # line, it stays counted among the fixed, its miss is charged to no string, and Found does not name it,
 # because Found is what the pass entered.
@@ -94,25 +137,24 @@ MISCHOSEN = re.compile(r"\[([a-z][a-z0-9]*[0-9]{4}[a-z]?|[a-z][a-z0-9]*-[0-9]{4}
 # An extending pass names the date it extends from, set before the day the prior pass ran, so a work
 # indexed after that day and dated before it does not fall between two passes that meet exactly.
 SINCE = re.compile(r"\bfrom (\d{4}-\d{2}-\d{2})\b")
-EXTENSION_SCOPE = "review passes held to an extension date before the day of the pass they extend from the rule's arrival on"
-# The Checks line answers for retraction, none or the key, because a retracted work under a claim is the one
-# failure the standing advisory cannot see until the entry says so.
-RETRACTION_SCOPE = "review passes held to a Checks line that answers for retraction from the rule's arrival on"
+# A round of citations counts the works it started from, the candidates they gave and the works it entered; a quick
+# search writes each query as typed with where it ran, the day and how many results were read; a grey scan writes
+# the rule it stopped by; and a novelty hunt writes one difference line for each neighbor.
+ROUND = re.compile(r"^Round (\d+): from (\d+), candidates (\d+), new (\d+)\s*$", re.MULTILINE)
+QUERY = re.compile(r"^Query: \S.* in \S.* on \d{4}-\d{2}-\d{2}, top \d+ read\s*$", re.MULTILINE)
+GREY_STOP = re.compile(r"^Grey stop: \S.*$", re.MULTILINE)
+DIFFERENCE = re.compile(r"^- \[([a-z][a-z0-9]*[0-9]{4}[a-z]?|[a-z][a-z0-9]*-[0-9]{4})\]:(.*)$", re.MULTILINE)
+# A line a block owes, written as an item of a list, whatever label the item opens with.
+LISTED_LINE = re.compile(r"^[-*] +(?:[^:\n]*: )?(Nearest review|Seeds|Round \d+|Query|Grey stop|Flow|Screening|Completeness):", re.MULTILINE)
 # A pass names the review that already covers most of its slice, by key, with what the pass adds, or says that
 # none stands near, because a pass that repeats a standing review is a pass nobody needed.
 NEAREST = re.compile(r"^Nearest review: (none found\b.*|\[(?:[a-z][a-z0-9]*[0-9]{4}[a-z]?|[a-z][a-z0-9]*-[0-9]{4})\].*)$", re.MULTILINE)
-NEAREST_SCOPE = "review passes held to a nearest-review line in Boundary from the rule's arrival on"
-# A pass names its screening log, one record per reader under docs/screening/ with a decision and a reason per
-# record screened, so the funnel's contents are kept and not only its counts; a pass that screened nothing says none.
-SCREENING = re.compile(r"^Screening: (none|\[[^\]]+\]\(([^)\s]+)\))\s*$", re.MULTILINE)
+# A screen names its log, one record per reader under docs/screening/ with a decision and a reason per record
+# screened, so the funnel's contents are kept and not only its counts.
+SCREENING = re.compile(r"^Screening: \[[^\]]+\]\(([^)\s]+)\)\s*$", re.MULTILINE)
 SCREENING_SCOPE = "review passes held to a screening line in Boundary, and screening logs to their shape, from the rule's arrival on"
 LOG_HEADER = "| Stage | Id | Work | Decision | Reason |"
 LOG_ROW = re.compile(r"^\| (abstract|full) \| ([^|]*?) \| ([^|]*?) \| (included|excluded|unsure) \| ([^|]*?) \|\s*$", re.MULTILINE)
-# Who ran a stage that ran, the owner or the agent, roles and never names, so a reader knows which
-# stages a person judged and which a person has only read about.
-PROVENANCE = ("by the owner", "by the agent")
-PROVENANCE_SCOPE = "review passes held to who ran each stage from the rule's arrival on"
-# The rules that bind a pass from their own arrival, each dated by its scope sentence.
 # The questions file opens with the aim and asks one numbered question per section, each holding the
 # claims that serve it; a number is never reused, so the headings count from one without a gap.
 QUESTIONS_FILE = "docs/QUESTIONS.md"
@@ -122,9 +164,6 @@ DECISION_LINK = re.compile(r"\]\((?:\.\./)*(?:decisions|inherited)/\d{4}-[a-z0-9
 NO_CONJECTURE = "Not yet conjectured"
 WITHDRAWN = "Withdrawn"
 QUESTION_NUMBER = re.compile(r"\bquestion (\d+)\b", re.IGNORECASE)
-# A pass written from this rule's arrival on names the question it serves by number in its Slice.
-QUESTION_SCOPE = "review passes held to a question named by number in Slice from the rule's arrival on"
-ARRIVAL_SCOPES = {"depth": DEPTH_SCOPE, "flow": FLOW_SCOPE, "provenance": PROVENANCE_SCOPE, "question": QUESTION_SCOPE, "seeds": SEEDS_SCOPE, "extension": EXTENSION_SCOPE, "retraction": RETRACTION_SCOPE, "nearest": NEAREST_SCOPE, "screening": SCREENING_SCOPE}
 # The upstream file a project built from this template carries: one Open section, entries dated by
 # heading with a kind, a pin, and four labeled parts, expiring on the same horizon as STATE.
 UPSTREAM_ENTRY = re.compile(r"^### (\d{4}-\d{2}-\d{2}) (.+)$", re.MULTILINE)
@@ -1679,58 +1718,261 @@ def section_body(text: str, heading: str) -> str:
 
 
 def check_reviews(problems: list[str], root: Path) -> None:
-    """Every review pass carries its shape, names its boundary's completeness, runs or collapses each stage in writing, names the pass it extends, and, from each rule's arrival on, names a depth beside every key, counts its funnel, counts its seeds, names its nearest review and its screening log, says who ran each stage, names by number the question it serves, answers for retraction on its Checks line and, where it extends a pass, starts from a date before the day that pass ran.
+    """Every pass added from the chain rule's arrival names its type and its chain, and carries what its blocks owe; a pass of any age names artifacts the tree holds.
 
-    Whether the boundary was well chosen or the reading was good stays with review; what is held
-    here is that a pass claiming exhaustion ran the completeness review, that the checks never
-    collapse, that a collapsed stage names its reason, and, for a pass added from each later rule's
-    arrival on, the shapes that rule added.
+    Whether the type was well chosen or the reading was good stays with review. A pass that landed
+    before the rule keeps the shape it was written in and is held to nothing new, because a record
+    is not edited and no new pass takes that shape.
     """
     folder = root / "docs/reviews"
     if not folder.exists():
         return
-    arrivals = {name: first_commit(scope, "scripts/audit_inquiry.py") for name, scope in ARRIVAL_SCOPES.items()}
+    arrival = first_commit(CHAIN_SCOPE, "scripts/audit_inquiry.py")
     added = added_commits("docs/reviews")
     asked = asked_questions(root)
     for path in sorted(folder.glob("*.md")):
         rel = f"docs/reviews/{path.name}"
         text = path.read_text(encoding="utf-8", errors="replace")
-        if not any(line.startswith("Date: ") for line in text.split("\n")):
-            problems.append(f"{rel}: no Date line")
-        for heading in REVIEW_SECTIONS:
-            if heading not in text:
-                problems.append(f"{rel}: section {heading!r} missing")
-        completeness = COMPLETENESS.search(section_body(text, "## Boundary"))
-        if completeness is None:
-            problems.append(f"{rel}: the Boundary ends with a line Completeness: exhausted or Completeness: judgment")
-        check_review_stages(problems, rel, section_body(text, "## Stages"), completeness)
-        bound = {name: bound_from_arrival(added.get(rel), arrival) for name, arrival in arrivals.items()}
-        check_review_slice(problems, rel, path, section_body(text, "## Slice"), bound["extension"])
-        check_review_from_arrival(problems, rel, path, text, bound, asked)
         for recorded in RECORDED.findall(section_body(text, "## Boundary")):
             check_recorded(problems, rel, recorded, root)
+        if bound_from_arrival(added.get(rel), arrival):
+            check_review(problems, rel, path, text, asked)
 
 
-def check_review_from_arrival(problems: list[str], rel: str, path: Path, text: str, bound: dict[str, bool], asked: list[int]) -> None:
-    """The shapes that bind a pass from their own arrival: the depth beside each key, the funnel line, the seeds line, who ran each stage, the question served, the date an extension starts from, the Checks line's answer for retraction, the nearest review, and the screening log."""
-    if bound["depth"]:
-        check_review_depths(problems, rel, section_body(text, "## Found"))
-    if bound["flow"]:
-        check_review_flow(problems, rel, section_body(text, "## Boundary"), section_body(text, "## Found"))
-    if bound["seeds"]:
-        check_review_seeds(problems, rel, section_body(text, "## Boundary"), section_body(text, "## Found"))
-    if bound["extension"]:
-        check_review_extension(problems, rel, path, section_body(text, "## Slice"))
-    if bound["retraction"]:
-        check_review_retraction(problems, rel, section_body(text, "## Stages"))
-    if bound["nearest"]:
-        check_review_nearest(problems, rel, section_body(text, "## Boundary"))
-    if bound["screening"]:
-        check_review_screening(problems, rel, path, section_body(text, "## Boundary"))
-    if bound["provenance"]:
-        check_review_provenance(problems, rel, section_body(text, "## Stages"))
-    if bound["question"]:
-        check_review_question(problems, rel, section_body(text, "## Slice"), asked)
+def check_review(problems: list[str], rel: str, path: Path, text: str, asked: list[int]) -> None:
+    """One pass in the shape its chain gives it: its date, its sections, its chain, the core of its type, its slice, and the lines its blocks owe."""
+    if not any(line.startswith("Date: ") for line in text.split("\n")):
+        problems.append(f"{rel}: no Date line")
+    for heading in REVIEW_SECTIONS:
+        if heading not in text:
+            problems.append(f"{rel}: section {heading!r} missing")
+    chain = chain_of(text)
+    check_review_chain(problems, rel, chain)
+    check_review_core(problems, rel, text, chain)
+    slice_text = section_body(text, "## Slice")
+    check_review_question(problems, rel, slice_text, asked)
+    check_review_slice(problems, rel, path, slice_text, True)
+    check_review_extension(problems, rel, path, slice_text)
+    check_review_lines(problems, rel, path, text, chain)
+
+
+def chain_of(text: str) -> list[tuple[str, str, str]]:
+    """Each line of a pass's chain as its block, its state and the rest of the line, the state empty where the line gives none."""
+    chain: list[tuple[str, str, str]] = []
+    for name, tail in CHAIN_LINE.findall(section_body(text, "## Chain")):
+        state = next((word for word, opening in STATES if tail.startswith(opening)), "")
+        chain.append((name, state, tail))
+    return chain
+
+
+def did(chain: list[tuple[str, str, str]], block: str) -> bool:
+    """Whether a block ran or was handed to the owner, which is what a type's core asks of it."""
+    return any(name == block and state in DONE for name, state, _ in chain)
+
+
+def ran_whole(chain: list[tuple[str, str, str]], block: str) -> bool:
+    """Whether a block ran to its end, by the owner or the agent or handed over and returned, with no line of it skipped or still pending."""
+    states = [state for name, state, _ in chain if name == block]
+    return bool(states) and all(state in FINISHED for state in states)
+
+
+def check_review_chain(problems: list[str], rel: str, chain: list[tuple[str, str, str]]) -> None:
+    """Every line of the chain names a block the rulebook has and a state, a skip gives its reason, and Scope, Checks and Fold ran."""
+    for name, state, tail in chain:
+        if name not in BLOCKS:
+            problems.append(f"{rel}: the chain names {name}, which is no block of the rulebook; the blocks are {', '.join(BLOCKS)}")
+        elif not state:
+            problems.append(f"{rel}: block {name} says no state; a line of the chain reads {STATE_WORDS}")
+        elif state == "skipped" and len(tail.removeprefix(SKIPPED).strip(" ,.")) < 3:
+            problems.append(f"{rel}: block {name} is skipped without a reason; a skip costs one written line")
+    for name in EVERY_CHAIN:
+        if not did(chain, name):
+            problems.append(f"{rel}: block {name} did not run; Scope, Checks and Fold run in every chain")
+    check_review_retraction(problems, rel, chain)
+
+
+def satisfied(chain: list[tuple[str, str, str]], core: tuple[tuple[str, ...], ...]) -> bool:
+    """Whether a chain ran a core, one block of every group."""
+    return all(any(did(chain, block) for block in group) for group in core)
+
+
+def check_review_core(problems: list[str], rel: str, text: str, chain: list[tuple[str, str, str]]) -> None:
+    """The pass names a type the rulebook lists and its chain ran that type's core, or the types whose core it did run are named."""
+    named = PATH_LINE.search(text)
+    kind = named.group(1) if named else ""
+    if kind not in CORES:
+        problems.append(f"{rel}: names no type the rulebook lists; a pass says Path: and one of {', '.join(CORES)}")
+        return
+    if not satisfied(chain, CORES[kind]):
+        lacking = [" or ".join(group) for group in CORES[kind] if not any(did(chain, block) for block in group)]
+        fits = [name for name, core in CORES.items() if satisfied(chain, core)]
+        problems.append(
+            f"{rel}: is named a {kind} and its chain did not run {', '.join(lacking)}, which that type cannot go without;"
+            f" the chain as it ran is one of {', '.join(fits)}"
+        )
+    check_review_family(problems, rel, text, chain, kind)
+
+
+def check_review_family(problems: list[str], rel: str, text: str, chain: list[tuple[str, str, str]], kind: str) -> None:
+    """A pass of the systematic family writes a line for every block of the systematic core, and a mapping study or a multivocal review writes Found as a table."""
+    if kind in FAMILY:
+        listed = {name for name, _, _ in chain}
+        problems.extend(
+            f"{rel}: a {kind} writes a line for every block of the systematic review's core, run or skipped with its reason, and {block} has none"
+            for (block,) in SYSTEMATIC_CORE if block not in listed
+        )
+    if kind in TABLED and not FACET_ROW.search(section_body(text, "## Found")):
+        problems.append(f"{rel}: a {kind} writes Found as a table, the key, its depth and the facets it classified by")
+
+
+def check_review_lines(problems: list[str], rel: str, path: Path, text: str, chain: list[tuple[str, str, str]]) -> None:
+    """Each block that ran left the line it owes, in the Boundary, in Found or in Differences."""
+    boundary = section_body(text, "## Boundary")
+    found = section_body(text, "## Found")
+    check_review_margin(problems, rel, boundary)
+    check_review_depths(problems, rel, found)
+    if did(chain, "Read") and not depth_marks(found):
+        problems.append(f"{rel}: Read ran and Found names no work; a pass enters what it read, each key with its depth")
+    if did(chain, "Reviews"):
+        check_review_nearest(problems, rel, boundary)
+    if did(chain, "Seeds"):
+        check_review_seeds(problems, rel, boundary, found, did(chain, "String search"))
+    if did(chain, "Citations"):
+        check_review_rounds(problems, rel, boundary)
+    check_review_queries(problems, rel, boundary, did(chain, "Quick search"))
+    if did(chain, "Grey scan") and not GREY_STOP.search(boundary):
+        problems.append(f"{rel}: the grey scan ran and the Boundary carries no line Grey stop: with the stopping rule it ran under")
+    check_review_counts(problems, rel, path, boundary, found, chain)
+    check_review_completeness(problems, rel, boundary, chain)
+    check_review_handoffs(problems, rel, path, found, chain)
+    check_review_differences(problems, rel, text, found, chain)
+
+
+def check_review_margin(problems: list[str], rel: str, boundary_text: str) -> None:
+    """A line a block owes stands alone and opens at the margin, so one written as an item of a list is named as that and not as a line the pass lacks."""
+    problems.extend(
+        f"{rel}: the Boundary writes its {word} line as an item of a list; a line a block owes stands alone and opens at the margin"
+        for word in dict.fromkeys(LISTED_LINE.findall(boundary_text))
+    )
+
+
+def check_review_rounds(problems: list[str], rel: str, boundary_text: str) -> None:
+    """The citations block counts each round on its own line, numbered from one, none entering more than it found and none following a round that entered nothing."""
+    written = [line for line in boundary_text.split("\n") if line.startswith("Round ")]
+    rounds = [ROUND.match(line) for line in written]
+    if not written or None in rounds:
+        problems.append(f"{rel}: the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N")
+        return
+    counts = [tuple(int(n) for n in found.groups()) for found in rounds if found is not None]
+    for index, (number, _, candidates, new) in enumerate(counts):
+        if number != index + 1:
+            problems.append(f"{rel}: the rounds are numbered from one in the order they ran, and round {number} stands where round {index + 1} belongs")
+        if new > candidates:
+            problems.append(f"{rel}: round {number} entered {new} of {candidates} candidates; a round enters no more than it found")
+        if new == 0 and index + 1 < len(counts):
+            problems.append(f"{rel}: round {number} entered nothing and another round follows it; a round that enters nothing is the last")
+
+
+def check_review_queries(problems: list[str], rel: str, boundary_text: str, owed: bool) -> None:
+    """A quick search writes each query on its own line, and every query a Boundary writes, whichever block ran it, is as typed, with where it ran, the day, and how many results were read."""
+    written = [line for line in boundary_text.split("\n") if line.startswith("Query:")]
+    if owed and not written:
+        problems.append(f"{rel}: the quick search ran and the Boundary writes each query on a line Query: <as typed> in <where> on YYYY-MM-DD, top N read")
+    if not all(QUERY.match(line) for line in written):
+        problems.append(f"{rel}: the Boundary writes a query off its form; each query stands on a line Query: <as typed> in <where> on YYYY-MM-DD, top N read")
+
+
+def check_review_counts(problems: list[str], rel: str, path: Path, boundary_text: str, found_text: str, chain: list[tuple[str, str, str]]) -> None:
+    """A string search counts its funnel, a screen links its log, and a funnel stands only where both ran."""
+    searched, screened = did(chain, "String search"), did(chain, "Screen")
+    if FLOW.search(boundary_text) and not (searched and screened):
+        problems.append(f"{rel}: counts a funnel, and {UNCOUNTED}; this chain ran no such pair")
+    if searched:
+        check_review_flow(problems, rel, boundary_text, found_text)
+    if screened:
+        check_review_screening(problems, rel, path, boundary_text)
+
+
+def check_review_completeness(problems: list[str], rel: str, boundary_text: str, chain: list[tuple[str, str, str]]) -> None:
+    """The completeness check leaves its line, and exhausted stands only on a chain that ran the systematic core whole with a last round that entered nothing."""
+    completeness = COMPLETENESS.search(boundary_text)
+    if did(chain, "Completeness check") and completeness is None:
+        problems.append(f"{rel}: the completeness check ran and the Boundary ends with no line Completeness: exhausted or Completeness: judgment")
+    if completeness is None or completeness.group(1) != "exhausted":
+        return
+    whole = all(ran_whole(chain, block) for (block,) in SYSTEMATIC_CORE)
+    rounds = ROUND.findall(boundary_text)
+    if not whole or not rounds or rounds[-1][3] != "0":
+        problems.append(
+            f"{rel}: a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending,"
+            " and its last round of citations entered nothing; otherwise the pass claims judgment"
+        )
+
+
+def check_review_handoffs(problems: list[str], rel: str, path: Path, found_text: str, chain: list[tuple[str, str, str]]) -> None:
+    """A fetch still pending names the keys that are out, none of which Found marks full, and a second reader that ran links a log the screening folder holds."""
+    depths = dict(depth_marks(found_text))
+    for name, state, tail in chain:
+        if name == "Fetch" and state == "pending":
+            check_review_pending(problems, rel, CITE_KEY.findall(prose_only(tail)), depths)
+        if name == "Second reader" and state in FINISHED:
+            logs = [target for target in LINK.findall(tail) if (path.parent / target.split("#", 1)[0]).resolve().parent.name == "screening"]
+            if not any((path.parent / target.split("#", 1)[0]).exists() for target in logs):
+                problems.append(f"{rel}: the second reader ran and its line links no log the screening folder holds; a second look's decisions are a log of their own")
+
+
+def check_review_pending(problems: list[str], rel: str, keys: list[str], depths: dict[str, str]) -> None:
+    """The keys a pending fetch names are works the pass entered and did not read in full."""
+    if not keys:
+        problems.append(f"{rel}: a fetch is pending and its line names no key; a work handed to the owner is named by its key")
+    for key in keys:
+        if depths.get(key, "full") == "full":
+            problems.append(f"{rel}: the fetch of [{key}] is pending, and Found does not hold it below full depth; a work still out was not read whole")
+
+
+def check_review_differences(problems: list[str], rel: str, text: str, found_text: str, chain: list[tuple[str, str, str]]) -> None:
+    """A novelty hunt leaves its Differences, each line on a work Found names, read in full or marked pending."""
+    if not did(chain, "Novelty hunt"):
+        return
+    if "## Differences" not in text:
+        problems.append(f"{rel}: the novelty hunt ran and the record has no section '## Differences'; a hunt leaves one difference line for each neighbor")
+        return
+    depths = dict(depth_marks(found_text))
+    for key, tail in DIFFERENCE.findall(section_body(text, "## Differences")):
+        if key not in depths:
+            problems.append(f"{rel}: the difference line of [{key}] names a work Found does not; a neighbor is a work the pass entered")
+        elif depths[key] != "full" and "pending" not in tail:
+            problems.append(f"{rel}: the difference line of [{key}] rests on a work read at {depths[key]} depth; read the neighbor in full, or say on its line that the full text is pending")
+
+
+def menu_cores(text: str) -> dict[str, frozenset[frozenset[str]]]:
+    """Each type the guide's table lists with its core, a set of groups, each group the blocks any one of which serves."""
+    menu: dict[str, frozenset[frozenset[str]]] = {}
+    for name, cell in MENU_ROW.findall(section_body(text, "## The types")):
+        groups = [] if cell.strip() == "None" else cell.split(", ")
+        menu[name.lower()] = frozenset(frozenset(block.strip() for block in group.split(" or ")) for group in groups)
+    return menu
+
+
+def check_path_menu(problems: list[str], root: Path) -> None:
+    """The table of types in the guide of a pass and this audit's own table name the same types and the same cores, so the menu a person reads is the one a record is held to."""
+    guide = root / "docs/PASSES.md"
+    if not guide.exists():
+        return
+    menu = menu_cores(guide.read_text(encoding="utf-8", errors="replace"))
+    own = {name: frozenset(frozenset(group) for group in core) for name, core in CORES.items()}
+    for name in sorted(set(menu) | set(own)):
+        if name not in own:
+            problems.append(f"docs/PASSES.md: the table of types lists {name}, a type this audit does not know")
+        elif name not in menu:
+            problems.append(f"docs/PASSES.md: the table of types does not list {name}, a type this audit holds a record to")
+        elif menu[name] != own[name]:
+            problems.append(f"docs/PASSES.md: the table gives the {name} another core than this audit holds it to, {core_words(own[name])}")
+
+
+def core_words(core: frozenset[frozenset[str]]) -> str:
+    """A core in words, its groups in name order."""
+    return ", ".join(sorted(" or ".join(sorted(group)) for group in core)) or "none"
 
 
 def check_review_question(problems: list[str], rel: str, slice_text: str, asked: list[int]) -> None:
@@ -1741,27 +1983,18 @@ def check_review_question(problems: list[str], rel: str, slice_text: str, asked:
     problems.extend(f"{rel}: serves question {n}, which {QUESTIONS_FILE} does not ask" for n in named if n not in asked)
 
 
-def check_review_provenance(problems: list[str], rel: str, stages_text: str) -> None:
-    """Every stage that ran says who ran it, the owner or the agent."""
-    for name, mode, tail in STAGE_LINE.findall(stages_text):
-        if mode == "ran" and not tail.strip().startswith(PROVENANCE):
-            problems.append(f"{rel}: stage {name} ran without saying who ran it; a stage line reads ran by the owner or ran by the agent")
-
-
 def check_review_screening(problems: list[str], rel: str, path: Path, boundary_text: str) -> None:
-    """The Boundary links the pass's screening log, a record under docs/screening/ whose abstract-stage rows passed are the funnel's screened count, or says none."""
+    """The screen links the pass's screening log, a record under docs/screening/ whose abstract-stage rows passed are the funnel's screened count."""
     screening = SCREENING.search(boundary_text)
     if screening is None:
-        problems.append(f"{rel}: the Boundary carries a line Screening: [the log](../screening/YYYY-MM-DD-title.md) or Screening: none")
+        problems.append(f"{rel}: the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)")
         return
-    if screening.group(1) == "none":
-        return
-    target = (path.parent / screening.group(2).split("#", 1)[0]).resolve()
+    target = (path.parent / screening.group(1).split("#", 1)[0]).resolve()
     if not target.exists():
-        problems.append(f"{rel}: names a screening log {screening.group(2)}, which does not exist")
+        problems.append(f"{rel}: names a screening log {screening.group(1)}, which does not exist")
         return
     if target.parent.name != "screening":
-        problems.append(f"{rel}: the screening log {screening.group(2)} lives outside docs/screening/, the one folder that holds one")
+        problems.append(f"{rel}: the screening log {screening.group(1)} lives outside docs/screening/, the one folder that holds one")
     flow = FLOW.search(boundary_text)
     rows = LOG_ROW.findall(target.read_text(encoding="utf-8", errors="replace"))
     passed = sum(1 for stage, _, _, decision, _ in rows if stage == "abstract" and decision in ("included", "unsure"))
@@ -1799,10 +2032,10 @@ def check_review_nearest(problems: list[str], rel: str, boundary_text: str) -> N
         )
 
 
-def check_review_retraction(problems: list[str], rel: str, stages_text: str) -> None:
+def check_review_retraction(problems: list[str], rel: str, chain: list[tuple[str, str, str]]) -> None:
     """The Checks line answers for retraction, none retracted or the key the publisher withdrew."""
-    for name, mode, tail in STAGE_LINE.findall(stages_text):
-        if name == "Checks" and mode == "ran" and "retract" not in tail:
+    for name, state, tail in chain:
+        if name == "Checks" and state in FINISHED and "retract" not in tail:
             problems.append(
                 f"{rel}: the Checks line answers for retraction, none retracted or the key and the day its publisher withdrew it,"
                 " because a retracted work under a claim is the one failure the standing advisory cannot see until the entry says so"
@@ -1826,22 +2059,22 @@ def check_review_flow(problems: list[str], rel: str, boundary_text: str, found_t
         problems.append(f"{rel}: the funnel says read in full {full} but Found marks {marked_full} key(s) full")
 
 
-def check_review_seeds(problems: list[str], rel: str, boundary_text: str, found_text: str) -> None:
-    """The Boundary names the seeds the pass fixed before its strings ran, fixed, indexed and found never rising, each a key Found names unless marked mis-chosen, or says none."""
-    seeds = SEEDS.search(boundary_text)
+def check_review_seeds(problems: list[str], rel: str, boundary_text: str, found_text: str, tested: bool) -> None:
+    """The seeds block names the works known before the search, the count against the keys, each a key Found names unless marked mis-chosen, and where a string search ran, fixed, indexed and found never rising."""
+    seeds = (SEEDS_TESTED if tested else SEEDS_NAMED).search(boundary_text)
     if seeds is None:
-        problems.append(f"{rel}: the Boundary carries a line Seeds: N fixed, N indexed, N found, followed by the seeds' keys, or Seeds: none")
+        form = "Seeds: N fixed, N indexed, N found" if tested else "Seeds: N named"
+        problems.append(f"{rel}: the seeds were named and the Boundary carries no line {form}, followed by the seeds' keys")
         return
-    if seeds.group(1) == "none":
-        return
-    fixed, indexed, found = (int(seeds.group(i)) for i in (2, 3, 4))
-    if not fixed >= indexed >= found:
-        problems.append(f"{rel}: the seeds never rise, fixed {fixed}, indexed {indexed}, found {found}")
-    keys = list(dict.fromkeys(CITE_KEY.findall(seeds.group(5))))
-    if len(keys) != fixed:
-        problems.append(f"{rel}: the seeds line says {fixed} fixed but names {len(keys)} key(s)")
+    *counted, trail = seeds.groups()
+    counts = [int(n) for n in counted]
+    if counts != sorted(counts, reverse=True):
+        problems.append(f"{rel}: the seeds never rise, fixed {counts[0]}, indexed {counts[1]}, found {counts[2]}")
+    keys = list(dict.fromkeys(CITE_KEY.findall(trail)))
+    if len(keys) != counts[0]:
+        problems.append(f"{rel}: the seeds line says {counts[0]} {'fixed' if tested else 'named'} but names {len(keys)} key(s)")
     named = set(CITE_KEY.findall(prose_only(found_text)))
-    mischosen = set(MISCHOSEN.findall(seeds.group(5)))
+    mischosen = set(MISCHOSEN.findall(trail))
     for key in keys:
         if (key in named) == (key in mischosen):
             which = (
@@ -1863,20 +2096,6 @@ def check_review_depths(problems: list[str], rel: str, found_text: str) -> None:
     for key in dict.fromkeys(CITE_KEY.findall(prose_only(found_text))):
         if key not in marked:
             problems.append(f"{rel}: Found names [{key}] without its depth; each key stands on its own line as - [{key}] full, abstract or secondary, or in a table row as | [{key}] | full | with the facets after")
-
-
-def check_review_stages(problems: list[str], rel: str, stages_text: str, completeness: re.Match[str] | None) -> None:
-    """Every stage ran or collapsed in writing, the checks never collapse, and exhaustion ran the completeness review."""
-    stages = {name: (mode, tail) for name, mode, tail in STAGE_LINE.findall(stages_text)}
-    for name in REVIEW_STAGES:
-        if name not in stages:
-            problems.append(f"{rel}: stage {name} has no line; each stage ran or collapsed in writing")
-        elif stages[name][0] == "collapsed" and len(stages[name][1].strip(" ,.")) < 3:
-            problems.append(f"{rel}: stage {name} collapsed without a reason; a collapse costs one written line")
-    if stages.get("Checks", ("ran", ""))[0] == "collapsed":
-        problems.append(f"{rel}: the checks never collapse, because they are free")
-    if completeness and completeness.group(1) == "exhausted" and stages.get("Completeness review", ("collapsed", ""))[0] != "ran":
-        problems.append(f"{rel}: a pass claiming its boundary exhausted ran the completeness review; otherwise it claims judgment")
 
 
 def extended_passes(rel: str, slice_text: str) -> list[str]:
@@ -2092,16 +2311,20 @@ def record_date(text: str) -> date:
     return date.min
 
 
-def latest_depths(root: Path) -> dict[str, tuple[str, str]]:
-    """Each key's depth in the latest pass that names it, with that pass's path, the latest by Date line and then by filename."""
-    latest: dict[str, tuple[date, str, str]] = {}
+# The three depths, shallowest first; a later pass that lists a work less deeply than an earlier one read it does not lower it.
+DEPTH_RANK = {"secondary": 0, "abstract": 1, "full": 2}
+
+
+def deepest_depths(root: Path) -> dict[str, tuple[str, str]]:
+    """Each key's deepest depth across the passes, with the latest pass that read it that deep, the latest by Date line and then by filename."""
+    deepest: dict[str, tuple[int, date, str, str]] = {}
     for path in sorted((root / "docs/reviews").glob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
         when = record_date(text)
         for key, depth in depth_marks(section_body(text, "## Found")):
-            if key not in latest or latest[key][0] <= when:
-                latest[key] = (when, depth, f"docs/reviews/{path.name}")
-    return {key: (depth, where) for key, (_, depth, where) in latest.items()}
+            if key not in deepest or deepest[key][:2] <= (DEPTH_RANK[depth], when):
+                deepest[key] = (DEPTH_RANK[depth], when, depth, f"docs/reviews/{path.name}")
+    return {key: (depth, where) for key, (_, _, depth, where) in deepest.items()}
 
 
 def advise_shallow_reads(advice: list[str], root: Path) -> None:
@@ -2112,7 +2335,7 @@ def advise_shallow_reads(advice: list[str], root: Path) -> None:
     """
     if not (root / "docs/reviews").exists() or not (root / "docs/claims").exists():
         return
-    depths = latest_depths(root)
+    depths = deepest_depths(root)
     for path in sorted((root / "docs/claims").glob("*.md")):
         text = path.read_text(encoding="utf-8", errors="replace")
         if "Status: Supported" not in text.split("\n"):
@@ -2372,6 +2595,7 @@ CHECK_NEEDS = (
     ("check_dispositions", "docs/inherited"),
     ("check_template_copies", "docs/inherited"),
     ("check_reviews", "docs/reviews"),
+    ("check_path_menu", "docs/PASSES.md"),
     ("advise_shallow_reads", "docs/reviews"),
     ("check_bibliography", "docs/BIBLIOGRAPHY.md"),
     ("advise_standing", "docs/BIBLIOGRAPHY.md"),
@@ -2473,6 +2697,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_record_immutability(problems, root)
     check_figures(problems, root)
     check_reviews(problems, root)
+    check_path_menu(problems, root)
     check_screening_logs(problems, root)
     check_citations(problems, root)
     check_key_form(problems, root)
@@ -2570,50 +2795,167 @@ def docs_only_moved_pin() -> tuple[str, str] | None:
     return None
 
 
-# A well-formed review pass; each review plant breaks exactly one rule of it.
+# A well-formed reading, the smallest pass the rulebook allows; each plant below breaks exactly one rule of it.
 REVIEW_TEMPLATE = (
-    "# Planted pass\n\nDate: 2026-01-01\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
-    "## Boundary\n\nRead the works the question cites and nothing else.\n"
-    "Nearest review: none found, the planted slice has none.\n"
-    "Seeds: none\n"
-    "Screening: none\n"
-    "Flow: retrieved 1, screened 1, entered 1, read in full 1\nCompleteness: judgment\n\n"
-    "## Method\n\nA scoping read of a known corpus.\n\n## Stages\n\n"
-    "- Scouting: collapsed, the slice was already scouted by the question.\n"
-    "- Enumeration: ran by the agent, over the cited works.\n"
-    "- Checks: ran by the agent, every key resolves, none retracted.\n"
-    "- Completeness review: collapsed, no completeness is claimed.\n"
-    "- Fold: collapsed, the ledger did not move.\n"
-    "- Resolution: collapsed, no two sources conflict.\n\n"
+    "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
+    "## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n"
+    "- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n"
     "## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"
 )
+# The reading with a Boundary it does not owe, for the lines no reading may carry.
+BOUNDED_READING = REVIEW_TEMPLATE.replace("## Found", "## Boundary\n\n{line}\n\n## Found")
+READ_LINE = "- Read: ran by the agent, the one work whole.\n"
 REVIEW_PLANTS = [
-    ("docs/reviews/2026-01-01-planted-no-boundary.md", REVIEW_TEMPLATE.replace("## Boundary", "## Bounds"), "section '## Boundary' missing"),
-    ("docs/reviews/2026-01-01-planted-exhausted.md", REVIEW_TEMPLATE.replace("Completeness: judgment", "Completeness: exhausted"), "ran the completeness review"),
-    ("docs/reviews/2026-01-01-planted-checks-collapsed.md", REVIEW_TEMPLATE.replace("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: collapsed, no time this pass."), "the checks never collapse"),
+    ("docs/reviews/2026-01-01-planted-no-date.md", REVIEW_TEMPLATE.replace("Date: 2026-01-01\n", ""), "no Date line"),
+    ("docs/reviews/2026-01-01-planted-no-chain.md", REVIEW_TEMPLATE.replace("## Chain", "## Links"), "section '## Chain' missing"),
+    ("docs/reviews/2026-01-01-planted-no-path.md", REVIEW_TEMPLATE.replace("Path: reading\n", ""), "names no type the rulebook lists"),
+    ("docs/reviews/2026-01-01-planted-old-form.md", REVIEW_TEMPLATE.replace("Path: reading", "Path: scoping read"), "names no type the rulebook lists"),
+    ("docs/reviews/2026-01-01-planted-own-block.md", REVIEW_TEMPLATE.replace(READ_LINE, READ_LINE + "- Browse: ran by the agent, around the slice.\n"), "the chain names Browse, which is no block of the rulebook"),
+    ("docs/reviews/2026-01-01-planted-nobody-ran.md", REVIEW_TEMPLATE.replace("- Read: ran by the agent,", "- Read: ran,"), "block Read says no state"),
+    ("docs/reviews/2026-01-01-planted-bare-skip.md", REVIEW_TEMPLATE.replace(READ_LINE, READ_LINE + "- Fetch: skipped.\n"), "block Fetch is skipped without a reason"),
+    ("docs/reviews/2026-01-01-planted-no-scope.md", REVIEW_TEMPLATE.replace("- Scope: ran by the owner, the planted slice.\n", ""), "block Scope did not run"),
+    ("docs/reviews/2026-01-01-planted-no-fold.md", REVIEW_TEMPLATE.replace("- Fold: ran by the agent, the ledger did not move.\n", ""), "block Fold did not run"),
+    ("docs/reviews/2026-01-01-planted-checks-skipped.md", REVIEW_TEMPLATE.replace("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: skipped, no time this pass."), "block Checks did not run"),
     ("docs/reviews/2026-01-01-planted-silent-checks.md", REVIEW_TEMPLATE.replace(", none retracted.", "."), "answers for retraction"),
-    ("docs/reviews/2026-01-01-planted-nobody-ran.md", REVIEW_TEMPLATE.replace("- Enumeration: ran by the agent, over the cited works.", "- Enumeration: ran, over the cited works."), "without saying who ran it"),
+    ("docs/reviews/2026-01-01-planted-misnamed.md", REVIEW_TEMPLATE.replace("Path: reading", "Path: paper review"), "the chain as it ran is one of reading, custom"),
+    ("docs/reviews/2026-01-01-planted-read-nothing.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "Nothing was entered."), "Read ran and Found names no work"),
+    ("docs/reviews/2026-01-01-planted-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "[planted9999], read in full."), "without its depth"),
+    ("docs/reviews/2026-01-01-planted-table-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "| Key | Facet |\n| --- | --- |\n| [planted9999] | x |"), "without its depth"),
     ("docs/reviews/2026-01-01-planted-no-prior.md", REVIEW_TEMPLATE.replace("First pass over the planted slice of question 1.", "Extends an earlier pass of question 1."), "names the prior pass it extends or says First pass"),
-    ("docs/reviews/2026-01-01-planted-no-fold.md", REVIEW_TEMPLATE.replace("- Fold: collapsed, the ledger did not move.\n", ""), "stage Fold has no line"),
-    ("docs/reviews/2026-01-01-planted-bare-collapse.md", REVIEW_TEMPLATE.replace("- Resolution: collapsed, no two sources conflict.", "- Resolution: collapsed."), "collapsed without a reason"),
     ("docs/reviews/2026-01-01-planted-dead-prior.md", REVIEW_TEMPLATE.replace("First pass over the planted slice of question 1.", "Extends [an earlier pass](2025-01-01-nothing-here.md) of question 1."), "which does not exist"),
     ("docs/reviews/2026-01-01-planted-no-question.md", REVIEW_TEMPLATE.replace("the planted slice of question 1.", "the planted slice."), "the Slice names no question by number"),
     ("docs/reviews/2026-01-01-planted-ghost-question.md", REVIEW_TEMPLATE.replace("of question 1.", "of question 99."), "serves question 99, which docs/QUESTIONS.md does not ask"),
-    ("docs/reviews/2026-01-01-planted-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "[planted9999], read in full."), "without its depth"),
-    ("docs/reviews/2026-01-01-planted-table-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "| Key | Facet |\n| --- | --- |\n| [planted9999] | x |"), "without its depth"),
-    ("docs/reviews/2026-01-01-planted-no-flow.md", REVIEW_TEMPLATE.replace("Flow: retrieved 1, screened 1, entered 1, read in full 1\n", ""), "carries a line Flow"),
-    ("docs/reviews/2026-01-01-planted-rising-flow.md", REVIEW_TEMPLATE.replace("Flow: retrieved 1, screened 1,", "Flow: retrieved 1, screened 2,"), "the funnel never rises"),
-    ("docs/reviews/2026-01-01-planted-entered-flow.md", REVIEW_TEMPLATE.replace("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 2, entered 2, read in full 1"), "entered 2 but Found names 1"),
-    ("docs/reviews/2026-01-01-planted-full-flow.md", REVIEW_TEMPLATE.replace("read in full 1", "read in full 0"), "read in full 0 but Found marks 1"),
-    ("docs/reviews/2026-01-01-planted-no-seeds.md", REVIEW_TEMPLATE.replace("Seeds: none\n", ""), "carries a line Seeds"),
-    ("docs/reviews/2026-01-01-planted-no-screening.md", REVIEW_TEMPLATE.replace("Screening: none\n", ""), "carries a line Screening"),
-    ("docs/reviews/2026-01-01-planted-dead-log.md", REVIEW_TEMPLATE.replace("Screening: none", "Screening: [the log](../screening/2025-01-01-nothing-here.md)"), "names a screening log ../screening/2025-01-01-nothing-here.md, which does not exist"),
-    ("docs/reviews/2026-01-01-planted-no-nearest.md", REVIEW_TEMPLATE.replace("Nearest review: none found, the planted slice has none.\n", ""), "carries a line Nearest review"),
-    ("docs/reviews/2026-01-01-planted-vague-nearest.md", REVIEW_TEMPLATE.replace("Nearest review: none found, the planted slice has none.", "Nearest review: a survey somebody wrote."), "carries a line Nearest review"),
-    ("docs/reviews/2026-01-01-planted-rising-seeds.md", REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 1 fixed, 2 indexed, 1 found, [planted9999]"), "the seeds never rise"),
-    ("docs/reviews/2026-01-01-planted-miscounted-seeds.md", REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 2 fixed, 1 indexed, 1 found, [planted9999]"), "says 2 fixed but names 1 key"),
-    ("docs/reviews/2026-01-01-planted-unentered-seed.md", REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 1 fixed, 1 indexed, 1 found, [planted8888]"), "seed [planted8888] is not among the keys Found names"),
-    ("docs/reviews/2026-01-01-planted-mischosen-entered.md", REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999] (mis-chosen)"), "seed [planted9999] is marked mis-chosen and still among the keys Found names"),
+    ("docs/reviews/2026-01-01-planted-read-funnel.md", BOUNDED_READING.format(line="Flow: retrieved 1, screened 1, entered 1, read in full 1"), "a funnel is counted by a string search that was screened"),
+    ("docs/reviews/2026-01-01-planted-read-exhausted.md", BOUNDED_READING.format(line="Completeness: exhausted"), "a boundary is exhausted only where"),
+    ("docs/reviews/2026-01-01-planted-read-query.md", BOUNDED_READING.format(line="Query: a planted one, top 20"), "writes a query off its form"),
+    ("docs/reviews/2026-01-01-planted-pending-full.md", REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, [planted9999].\n" + READ_LINE), "the fetch of [planted9999] is pending"),
+    ("docs/reviews/2026-01-01-planted-pending-unnamed.md", REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, one paper.\n" + READ_LINE), "a fetch is pending and its line names no key"),
+]
+
+# A well-formed paper review, every block a sampled pass can run; each plant breaks one line a block owes.
+PAPER_TEMPLATE = (
+    "# Planted paper review\n\nDate: 2026-01-01\nPath: paper review\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
+    "## Chain\n\n- Scope: ran by the owner, one planted claim.\n- Seeds: ran by the owner, one work.\n- Reviews: ran by the agent, none stands near.\n"
+    "- Citations: ran by the agent, two rounds.\n- Quick search: ran by the agent, one query.\n- Triage: ran by the agent, one core work.\n"
+    "- Fetch: handed to the owner, returned, [planted9999].\n- Read: ran by the agent, the core work whole.\n- Novelty hunt: ran by the agent, one neighbor.\n"
+    "- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n"
+    "## Boundary\n\nThe planted work and its citations in one index.\nNearest review: none found, the planted slice has none.\n"
+    "Seeds: 1 named, [planted9999]\nRound 1: from 1, candidates 4, new 1\nRound 2: from 1, candidates 2, new 0\n"
+    'Query: "planted combination" in the planted index on 2026-01-01, top 20 read\n\n'
+    "## Found\n\n- [planted9999] full\n\n## Differences\n\n- [planted9999]: does the planted thing another way.\n\n"
+    "## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"
+)
+ROUNDS = "Round 1: from 1, candidates 4, new 1\nRound 2: from 1, candidates 2, new 0\n"
+QUERY_LINE = 'Query: "planted combination" in the planted index on 2026-01-01, top 20 read\n'
+GREY_LINE = "- Grey scan: ran by the agent, two sources.\n"
+# Each plant is what the well-formed paper review is changed by and the finding expected, or an empty finding where the change is legal.
+PAPER_PLANTS = [
+    (("Nearest review: none found, the planted slice has none.\n", ""), "carries a line Nearest review"),
+    (("Nearest review: none found, the planted slice has none.", "Nearest review: a survey somebody wrote."), "carries a line Nearest review"),
+    (("Nearest review: none found, the planted slice has none.", "Nearest review: [planted9999], which covered the slice to 2025; this pass adds the year since."), ""),
+    (("Seeds: 1 named, [planted9999]\n", ""), "carries no line Seeds: N named"),
+    (("Seeds: 1 named, [planted9999]", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]"), "carries no line Seeds: N named"),
+    (("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999]"), "says 2 named but names 1 key"),
+    (("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted8888]"), "seed [planted8888] is not among the keys Found names"),
+    (("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999] (mis-chosen)"), "seed [planted9999] is marked mis-chosen and still among the keys Found names"),
+    (("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999], [planted8888] (mis-chosen)"), ""),
+    (("Seeds: 1 named, [planted9999]", "- Seeds: 1 named, [planted9999]"), "writes its Seeds line as an item of a list"),
+    (("Round 1: from 1,", "- Citations, in the planted index: Round 1: from 1,"), "writes its Round 1 line as an item of a list"),
+    ((ROUNDS, ""), "counts each round on a line Round N"),
+    (("candidates 4, new 1", "candidates four, new 1"), "counts each round on a line Round N"),
+    (("Round 2: from 1,", "Round 3: from 1,"), "round 3 stands where round 2 belongs"),
+    (("candidates 4, new 1", "candidates 4, new 5"), "a round enters no more than it found"),
+    (("candidates 4, new 1", "candidates 4, new 0"), "a round that enters nothing is the last"),
+    ((QUERY_LINE, ""), "writes each query on a line Query"),
+    ((QUERY_LINE, "Query: planted combination, top 20\n"), "writes a query off its form"),
+    ((QUERY_LINE, QUERY_LINE + "Query: a second one, top 20\n"), "writes a query off its form"),
+    (("## Differences", "## Neighbors"), "has no section '## Differences'"),
+    (("- [planted9999]: does", "- [planted8888]: does"), "the difference line of [planted8888] names a work Found does not"),
+    (("- [planted9999] full", "- [planted9999] abstract"), "the difference line of [planted9999] rests on a work read at abstract depth"),
+    (("- [planted9999] full\n\n## Differences\n\n- [planted9999]: does", "- [planted9999] abstract\n\n## Differences\n\n- [planted9999]: the full text is pending, and by its abstract it does"), ""),
+    (("- Triage: ran", GREY_LINE + "- Triage: ran"), "the grey scan ran and the Boundary carries no line Grey stop"),
+    (("- Triage: ran", GREY_LINE + "- Triage: ran", QUERY_LINE, QUERY_LINE + "Grey stop: twenty consecutive results with nothing new.\n"), ""),
+    (("- Novelty hunt: ran by the agent, one neighbor.\n", ""), "the chain as it ran is one of reading, feasibility scan, custom"),
+]
+
+
+def changed(template: str, changes: tuple[str, ...]) -> str:
+    """A well-formed pass with each pair of its changes made, the old words for the new, each of which must stand in it."""
+    for old, new in zip(changes[::2], changes[1::2], strict=True):
+        if old not in template:
+            raise AssertionError(f"a plant changes words its template does not hold: {old!r}")
+        template = template.replace(old, new)
+    return template
+
+
+# A well-formed systematic review, every block of the counted search with the two logs it links; each plant breaks one rule of it.
+COUNTED_TEMPLATE = (
+    "# Planted systematic review\n\nDate: 2026-01-01\nPath: systematic review\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
+    "## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Reviews: ran by the agent, none stands near.\n- Seeds: ran by the owner, one work.\n"
+    "- String search: ran by the agent, one string in one index.\n- Screen: ran by the agent, one record.\n"
+    "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n"
+    "- Citations: ran by the agent, one round.\n- Read: ran by the agent, the one work whole.\n- Completeness check: ran by the agent, against the planted list.\n"
+    "- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n"
+    "## Boundary\n\nOne planted index, searched whole.\nNearest review: none found, the planted slice has none.\n"
+    "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]\nScreening: [the log](../screening/2026-01-01-planted-log.md)\n"
+    "Round 1: from 1, candidates 3, new 0\nFlow: retrieved 1, screened 1, entered 1, read in full 1\nCompleteness: exhausted\n\n"
+    "## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery other database.\n"
+)
+SECOND_LINE = "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n"
+CONCEDED = (
+    "Path: systematic review", "Path: rapid review",
+    SECOND_LINE, "- Second reader: skipped, one reader screened.\n",
+    "- Citations: ran by the agent, one round.\n", "- Citations: skipped, the date left no time.\n",
+    "- Completeness check: ran by the agent, against the planted list.\n", "- Completeness check: skipped, no list was at hand.\n",
+    "Round 1: from 1, candidates 3, new 0\n", "",
+    "Completeness: exhausted", "Completeness: judgment",
+)
+TABLE = "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |"
+# The grey scan a multivocal review cannot go without, with the line it owes.
+GREYED = (
+    "- Citations: ran by the agent, one round.\n", "- Grey scan: ran by the agent, two sources.\n- Citations: ran by the agent, one round.\n",
+    "Round 1: from 1,", "Grey stop: twenty consecutive results with nothing new.\nRound 1: from 1,",
+)
+COUNTED_PLANTS = [
+    ((), ""),
+    (CONCEDED, ""),
+    ((*CONCEDED, "- Second reader: skipped, one reader screened.\n", ""), "a rapid review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none"),
+    ((SECOND_LINE, "- Second reader: skipped, no second reader was at hand.\n"), "is named a systematic review and its chain did not run Second reader"),
+    ((SECOND_LINE, "- Second reader: handed to the owner, pending, the same record.\n"), "a boundary is exhausted only where"),
+    ((SECOND_LINE, "- Second reader: ran by the agent, a sample of one.\n"), "the second reader ran and its line links no log the screening folder holds"),
+    (("candidates 3, new 0", "candidates 3, new 1"), "a boundary is exhausted only where"),
+    (("Round 1: from 1, candidates 3, new 0\n", ""), "a boundary is exhausted only where"),
+    (("Completeness: exhausted\n", ""), "the completeness check ran and the Boundary ends with no line"),
+    (("Flow: retrieved 1, screened 1, entered 1, read in full 1\n", ""), "carries a line Flow"),
+    (("Flow: retrieved 1, screened 1,", "Flow: retrieved 1, screened 2,"), "the funnel never rises"),
+    (("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 0, read in full 0"), "entered 0 but Found names 1"),
+    (("read in full 1", "read in full 0"), "read in full 0 but Found marks 1"),
+    (("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 named, [planted9999]"), "carries no line Seeds: N fixed, N indexed, N found"),
+    (("Seeds: 1 fixed, 1 indexed, 1 found,", "Seeds: 1 fixed, 2 indexed, 1 found,"), "the seeds never rise"),
+    (("Screening: [the log](../screening/2026-01-01-planted-log.md)\n", ""), "the screen ran and the Boundary carries no line Screening"),
+    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: none"), "the screen ran and the Boundary carries no line Screening"),
+    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2025-01-01-nothing-here.md)"), "names a screening log ../screening/2025-01-01-nothing-here.md, which does not exist"),
+    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../BIBLIOGRAPHY.md)"), "the screening log ../BIBLIOGRAPHY.md lives outside docs/screening/"),
+    (("Path: systematic review", "Path: mapping study"), "a mapping study writes Found as a table"),
+    (("Path: systematic review", "Path: mapping study", "- [planted9999] full", TABLE), ""),
+    (("Path: systematic review", "Path: multivocal review"), "is named a multivocal review and its chain did not run Grey scan"),
+    ((*GREYED, "Path: systematic review", "Path: multivocal review"), "a multivocal review writes Found as a table"),
+    ((*GREYED, "Path: systematic review", "Path: multivocal review", "- [planted9999] full", TABLE), ""),
+    ((SECOND_LINE, ""), "a systematic review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none"),
+    *((("Path: systematic review", f"Path: {kind}", SECOND_LINE, ""), f"a {kind} writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none") for kind in ("mapping study", "multivocal review", "tertiary review")),
+    (("Path: systematic review", "Path: custom"), ""),
+    (("Path: systematic review", "Path: custom", "- Screen: ran by the agent, one record.\n", ""), "a funnel is counted by a string search that was screened"),
+    (("Path: systematic review", "Path: custom", "- String search: ran by the agent, one string in one index.\n", ""), "a funnel is counted by a string search that was screened"),
+    ((SECOND_LINE, "- Second reader: handed to the owner, pending, the same record.\n", "Completeness: exhausted", "Completeness: judgment"), ""),
+    (("- String search: ran by the agent, one string in one index.\n", "- String search: handed to the owner, returned, one string in a licensed index.\n"), ""),
+]
+
+# What each plant changes in the guide's table of types and the finding expected.
+READING_ROW = "| Reading | The works are in hand or named in a list | Read |"
+MENU_PLANTS = [
+    (("| Custom |", "| Browse | Nothing fits | Read | What it likes |\n| Custom |"), "the table of types lists browse, a type this audit does not know"),
+    (("| Custom |", "| Custom pass |"), "the table of types does not list custom"),
+    ((READING_ROW, READING_ROW.replace("| Read |", "| Read, Fetch |")), "the table gives the reading another core than this audit holds it to, Read"),
 ]
 
 # The claim the depth advisory's plants share; its threats vary per plant.
@@ -2753,9 +3095,9 @@ def prove_unlisted_claim() -> int:
 
 
 def prove_review_plants() -> int:
-    """Each review plant raises its finding and the well-formed pass raises nothing.
+    """Each plant on the well-formed reading and on the well-formed paper review raises its finding, and each legal form raises nothing.
 
-    The review plants cite a key, so the key is planted in the bibliography for their duration
+    The plants cite a key, so the key is planted in the bibliography for their duration
     and the file's bytes are restored afterwards.
     """
     failures = 0
@@ -2765,40 +3107,20 @@ def prove_review_plants() -> int:
     reviews = ROOT / "docs/reviews"
     reviews_existed = reviews.exists()
     reviews.mkdir(exist_ok=True)
+    table = REVIEW_TEMPLATE.replace("- [planted9999] full", TABLE)
+    waiting = REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, [planted9999].\n" + READ_LINE).replace("- [planted9999] full", "- [planted9999] abstract")
+    plants = [
+        *REVIEW_PLANTS,
+        *((f"docs/reviews/2026-01-01-planted-paper-{number}.md", changed(PAPER_TEMPLATE, changes), expect) for number, (changes, expect) in enumerate(PAPER_PLANTS)),
+        ("docs/reviews/2026-01-01-planted-legal-pass.md", REVIEW_TEMPLATE, ""),
+        ("docs/reviews/2026-01-01-planted-legal-table.md", table, ""),
+        ("docs/reviews/2026-01-01-planted-legal-waiting.md", waiting, ""),
+        ("docs/reviews/2026-01-01-planted-legal-paper.md", PAPER_TEMPLATE, ""),
+        ("docs/reviews/2026-01-01-planted-legal-query.md", BOUNDED_READING.format(line=QUERY_LINE.strip()), ""),
+    ]
     try:
-        for rel, content, expect in REVIEW_PLANTS:
-            target = ROOT / rel
-            target.write_text(content, encoding="utf-8")
-            try:
-                review_problems, _ = run(ROOT)
-                if not any(expect in p for p in review_problems):
-                    failures += 1
-                    print(f"WRONG: review plant {rel} did not raise {expect!r}")
-            finally:
-                target.unlink()
-        # The well-formed passes must pass, the list form and the table form alike, or the shape would
-        # forbid the only legal records.
-        table = REVIEW_TEMPLATE.replace("- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |")
-        seeded = REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]")
-        neighboured = REVIEW_TEMPLATE.replace("Nearest review: none found, the planted slice has none.", "Nearest review: [planted9999], which covered the slice to 2025; this pass adds the year since.")
-        mischosen = REVIEW_TEMPLATE.replace("Seeds: none", "Seeds: 2 fixed, 2 indexed, 1 found, [planted9999], [planted8888] (mis-chosen)")
-        legal = (
-            ("planted-legal-pass", REVIEW_TEMPLATE),
-            ("planted-legal-table", table),
-            ("planted-legal-seeds", seeded),
-            ("planted-legal-mischosen", mischosen),
-            ("planted-legal-nearest", neighboured),
-        )
-        for name, content in legal:
-            target = ROOT / f"docs/reviews/2026-01-01-{name}.md"
-            target.write_text(content, encoding="utf-8")
-            try:
-                legal_review, _ = run(ROOT)
-                if any(name in p for p in legal_review):
-                    failures += 1
-                    print(f"WRONG: a well-formed review pass raised {[p for p in legal_review if name in p][:2]}")
-            finally:
-                target.unlink()
+        for rel, content, expect in plants:
+            failures += judged(ROOT / rel, content, expect, Path(rel).stem)
     finally:
         if original_bibliography is None:
             bibliography.unlink()
@@ -2809,11 +3131,24 @@ def prove_review_plants() -> int:
     return failures
 
 
+def judged(target: Path, content: str, expect: str, name: str) -> int:
+    """One planted pass run through the audit: zero where it raised the finding expected, or raised nothing under its own name where none was."""
+    target.write_text(content, encoding="utf-8")
+    try:
+        problems, _ = run(ROOT)
+    finally:
+        target.unlink()
+    if expect and not any(expect in p for p in problems):
+        return broken(f"review plant {name} did not raise {expect!r}")
+    if not expect and any(name in p for p in problems):
+        return broken(f"a well-formed pass, {name}, raised {[p for p in problems if name in p][:2]}")
+    return 0
+
+
 SCREENING_LOG = (
     "# Screening of the planted pass\n\nDate: 2026-01-01\n\nPass: [the planted pass](../reviews/2026-01-01-planted-logged.md)\n\n"
     "{header}\n| --- | --- | --- | --- | --- |\n{rows}"
 )
-LOGGED_PASS = REVIEW_TEMPLATE.replace("Screening: none", "Screening: [the log](../screening/2026-01-01-planted-log.md)")
 ONE_PASSED = "| abstract | 10.1/planted | Planted 9999 | included |  |\n"
 # Each plant is the table's header, its rows, and the finding expected, or an empty finding for a well-formed log.
 SCREENING_PLANTS = [
@@ -2825,13 +3160,13 @@ SCREENING_PLANTS = [
 ]
 
 
-def prove_screening_plants() -> int:
-    """A log whose table is misheaded, unreasoned, unsure at full text or out of step with the funnel raises, and a well-formed log raises nothing.
+@contextmanager
+def planted_logs() -> Generator[tuple[Path, Path]]:
+    """A counted pass's place in the tree for the length of a proof: its key in the bibliography, the screening folder with its row in the index, and a well-formed second log; the pass and its log are the proof's to write.
 
     The log's folder is registered in the index for the plant's duration, because a folder below docs/
-    exists only by its row, and the index is restored byte for byte afterwards.
+    exists only by its row, and the index and the bibliography are restored byte for byte afterwards.
     """
-    failures = 0
     agents = ROOT / "AGENTS.md"
     original_agents = agents.read_bytes()
     bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
@@ -2840,31 +3175,76 @@ def prove_screening_plants() -> int:
     folder = ROOT / "docs/screening"
     existed = folder.exists()
     folder.mkdir(exist_ok=True)
+    reviews = ROOT / "docs/reviews"
+    reviews_existed = reviews.exists()
+    reviews.mkdir(exist_ok=True)
     row = b"| [docs/screening/](docs/screening/) | Planted for the selftest. |\n"
-    agents.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", row + b"| [docs/decisions/](docs/decisions/)", 1))
-    review = ROOT / "docs/reviews/2026-01-01-planted-logged.md"
+    if not existed:
+        agents.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", row + b"| [docs/decisions/](docs/decisions/)", 1))
+    review = reviews / "2026-01-01-planted-logged.md"
     log = folder / "2026-01-01-planted-log.md"
+    second = folder / "2026-01-01-planted-log-second-look.md"
+    second.write_text(SCREENING_LOG.format(header=LOG_HEADER, rows=ONE_PASSED), encoding="utf-8")
     try:
-        review.write_text(LOGGED_PASS, encoding="utf-8")
-        for header, rows, expect in SCREENING_PLANTS:
-            log.write_text(SCREENING_LOG.format(header=header, rows=rows), encoding="utf-8")
-            problems, _ = run(ROOT)
-            if expect and not any(expect in p for p in problems):
-                failures += 1
-                print(f"WRONG: the screening plant did not raise {expect!r}")
-            if not expect and any("planted-log" in p for p in problems):
-                failures += 1
-                print(f"WRONG: a well-formed screening log raised {[p for p in problems if 'planted-log' in p][:2]}")
+        yield review, log
     finally:
-        log.unlink(missing_ok=True)
-        review.unlink(missing_ok=True)
-        if not existed and not any(folder.iterdir()):
-            folder.rmdir()
+        for path in (second, log, review):
+            path.unlink(missing_ok=True)
+        for made, was_there in ((folder, existed), (reviews, reviews_existed)):
+            if not was_there and not any(made.iterdir()):
+                made.rmdir()
         agents.write_bytes(original_agents)
         if original_bibliography is None:
             bibliography.unlink()
         else:
             bibliography.write_bytes(original_bibliography)
+
+
+def prove_counted_plants() -> int:
+    """Each plant on the well-formed systematic review raises its finding, and the review, its conceded form and a mapping study with its table raise nothing."""
+    failures = 0
+    with planted_logs() as (review, log):
+        log.write_text(SCREENING_LOG.format(header=LOG_HEADER, rows=ONE_PASSED), encoding="utf-8")
+        for changes, expect in COUNTED_PLANTS:
+            review.write_text(changed(COUNTED_TEMPLATE, changes), encoding="utf-8")
+            problems, _ = run(ROOT)
+            if expect and not any(expect in p for p in problems):
+                failures += broken(f"the counted plant {changes[1::2]} did not raise {expect!r}")
+            if not expect and any("planted-logged" in p for p in problems):
+                failures += broken(f"a well-formed counted pass raised {[p for p in problems if 'planted-logged' in p][:2]}")
+    return failures
+
+
+def prove_screening_plants() -> int:
+    """A log whose table is misheaded, unreasoned, unsure at full text or out of step with the funnel raises, and a well-formed log raises nothing."""
+    failures = 0
+    with planted_logs() as (review, log):
+        review.write_text(COUNTED_TEMPLATE, encoding="utf-8")
+        for header, rows, expect in SCREENING_PLANTS:
+            log.write_text(SCREENING_LOG.format(header=header, rows=rows), encoding="utf-8")
+            problems, _ = run(ROOT)
+            if expect and not any(expect in p for p in problems):
+                failures += broken(f"the screening plant did not raise {expect!r}")
+            if not expect and any("planted-log" in p for p in problems):
+                failures += broken(f"a well-formed screening log raised {[p for p in problems if 'planted-log' in p][:2]}")
+    return failures
+
+
+def prove_menu_plants() -> int:
+    """A table of types that lists a type the audit does not know, drops one it does, or gives one another core raises, and the guide as it stands raises nothing."""
+    guide = ROOT / "docs/PASSES.md"
+    if not guide.exists():
+        print("menu plants skipped: no docs/PASSES.md in this tree")
+        return 0
+    original = guide.read_bytes()
+    text = original.decode("utf-8")
+    failures = 0
+    try:
+        for changes, expect in MENU_PLANTS:
+            guide.write_bytes(changed(text, changes).encode("utf-8"))
+            failures += expect_finding(run(ROOT)[0], expect, f"the table of types changed by {changes[1]!r}")
+    finally:
+        guide.write_bytes(original)
     return failures
 
 
@@ -2988,7 +3368,11 @@ def prove_question_plants() -> int:
 
 
 def prove_shallow_read_advice() -> int:
-    """A Supported claim resting on a key read at abstract depth is advised once, silent when its threats name the key, and silent once a later pass reads the work whole."""
+    """A Supported claim resting on a key read at abstract depth is advised once, silent when its threats name the key, silent once a later pass reads the work whole, and silent still when a pass after that lists the work less deeply.
+
+    The advice names the deepest depth any pass read the work at and the latest pass that read it
+    that deep, the later by filename where two ran on one day.
+    """
     bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
     original = bibliography.read_bytes() if bibliography.exists() else None
     bibliography.write_bytes((original or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY)
@@ -2997,19 +3381,30 @@ def prove_shallow_read_advice() -> int:
     reviews.mkdir(exist_ok=True)
     shallow = reviews / "2026-01-01-planted-shallow-pass.md"
     deep = reviews / "2026-01-02-planted-deep-pass.md"
+    relisted = reviews / "2026-01-03-planted-relisting-pass.md"
+    twin = reviews / "2026-01-03-planted-twin-pass.md"
     claim = ROOT / "docs/claims" / f"{free_number(ROOT / 'docs/claims', 900)}-planted-shallow-claim.md"
     failures = 0
     try:
-        shallow.write_text(REVIEW_TEMPLATE.replace("- [planted9999] full", "- [planted9999] abstract").replace("read in full 1", "read in full 0"), encoding="utf-8")
+        shallow.write_text(planted_reading("2026-01-01", "abstract"), encoding="utf-8")
         claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
         failures += expect_shallow_advice(claim.name, True, "a claim resting on an abstract read was not advised")
         claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- Depth. Read at abstract depth [planted9999]."), encoding="utf-8")
         failures += expect_shallow_advice(claim.name, False, "a claim whose threats name the key was still advised")
         claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
-        deep.write_text(REVIEW_TEMPLATE.replace("Date: 2026-01-01", "Date: 2026-01-02"), encoding="utf-8")
+        deep.write_text(planted_reading("2026-01-02", "full"), encoding="utf-8")
         failures += expect_shallow_advice(claim.name, False, "a claim whose work a later pass read whole was still advised")
+        relisted.write_text(planted_reading("2026-01-03", "abstract"), encoding="utf-8")
+        failures += expect_shallow_advice(claim.name, False, "a claim whose work a pass read whole was advised again when a later pass listed it at abstract depth")
+        deep.unlink()
+        failures += expect_shallow_advice(claim.name, True, "the advice did not name the latest pass that read the work at its deepest", f"abstract depth in docs/reviews/{relisted.name}")
+        twin.write_text(planted_reading("2026-01-03", "abstract"), encoding="utf-8")
+        failures += expect_shallow_advice(claim.name, True, "of two passes of one day the advice did not name the later by filename", f"abstract depth in docs/reviews/{twin.name}")
+        twin.unlink()
+        relisted.write_text(planted_reading("2026-01-03", "secondary"), encoding="utf-8")
+        failures += expect_shallow_advice(claim.name, True, "a later listing at secondary depth lowered a work read at abstract depth", f"abstract depth in docs/reviews/{shallow.name}")
     finally:
-        for path in (shallow, deep, claim):
+        for path in (shallow, deep, relisted, twin, claim):
             path.unlink(missing_ok=True)
         if original is None:
             bibliography.unlink()
@@ -3020,9 +3415,14 @@ def prove_shallow_read_advice() -> int:
     return failures
 
 
-def expect_shallow_advice(claim_name: str, wanted: bool, wrong: str) -> int:
-    """Whether the depth advisory names the claim as wanted, one failure otherwise."""
-    found = [a for a in run(ROOT)[1] if claim_name in a and "abstract depth" in a]
+def planted_reading(day: str, depth: str) -> str:
+    """The well-formed reading run on a given day with its one work read at a given depth."""
+    return REVIEW_TEMPLATE.replace("Date: 2026-01-01", f"Date: {day}").replace("- [planted9999] full", f"- [planted9999] {depth}")
+
+
+def expect_shallow_advice(claim_name: str, wanted: bool, wrong: str, named: str = "abstract depth") -> int:
+    """Whether the depth advisory names the claim as wanted, in the words given, one failure otherwise."""
+    found = [a for a in run(ROOT)[1] if claim_name in a and named in a]
     if bool(found) == wanted:
         return 0
     print(f"WRONG: {wrong}, {found}")
@@ -4914,15 +5314,8 @@ ANCHORED_SCOPES = (
     (STATE_AGE_SCOPE, "queue age"),
     (DISPOSITION_SCOPE, "disposition"),
     (EM_DASH_SCOPE, "em dash budget"),
-    (DEPTH_SCOPE, "depth"),
-    (FLOW_SCOPE, "funnel"),
-    (SEEDS_SCOPE, "seeds"),
-    (EXTENSION_SCOPE, "extension"),
-    (RETRACTION_SCOPE, "retraction"),
-    (NEAREST_SCOPE, "nearest review"),
+    (CHAIN_SCOPE, "chain"),
     (SCREENING_SCOPE, "screening"),
-    (PROVENANCE_SCOPE, "provenance"),
-    (QUESTION_SCOPE, "question"),
     (KEY_FORM_SCOPE, "key form"),
 )
 
@@ -5174,6 +5567,8 @@ def selftest() -> int:
         prove_review_plants,
         prove_extension_plants,
         prove_screening_plants,
+        prove_counted_plants,
+        prove_menu_plants,
         prove_question_plants,
         prove_shallow_read_advice,
         prove_standing_plants,

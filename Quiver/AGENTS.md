@@ -14,7 +14,7 @@ This is the single index of the project's technical documentation. A document th
 | [docs/CONDUCT.md](docs/CONDUCT.md) | The hard rules of conduct, how a worker reads, writes, pauses and speaks in this tree. Frozen; do not edit. Read whole before any work. |
 | [docs/LANDING.md](docs/LANDING.md) | The hard rules of landing, how a change travels from its branch to main. Frozen; do not edit. Read whole before any work. |
 | [docs/GATE.md](docs/GATE.md) | The delivery gate, the closed list a change is weighed against before it is delivered. Frozen; do not edit. Read before delivering any change. |
-| [docs/PASSES.md](docs/PASSES.md) | Running a review pass, the bounded pass, its stages and its record, and adopting an inquiry that has drafts. Frozen; do not edit. Read whole before running a pass or adopting drafts. |
+| [docs/PASSES.md](docs/PASSES.md) | Running a review pass, the types a review is asked for by, the rules every pass keeps, what a pass hands to the owner, and adopting an inquiry that has drafts. Frozen; do not edit. Read whole before running a pass or adopting drafts. |
 | [docs/ADOPTION.md](docs/ADOPTION.md) | Adopting this style, how an existing repository comes under the law and how a child re-aligns. Frozen; do not edit. Read when adopting or re-aligning. |
 | [docs/REPORTING.md](docs/REPORTING.md) | The upstream report, what a project sends its template, in what shape, and how an entry is resolved. Frozen; do not edit. Read before writing an upstream entry. |
 | [docs/EDITIONS.md](docs/EDITIONS.md) | Editions, the tiers a project is published at and the two versions of a tier, with the style named or not. Frozen; do not edit. Read before any part of the project is made public. |
@@ -25,16 +25,18 @@ This is the single index of the project's technical documentation. A document th
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | The documentation rulebook's core: species, the spine, the index contract, the arrows' jurisdiction and naming; its parts are the rows below. Frozen; do not edit. Read before writing or changing any documentation. |
 | [docs/LIVING.md](docs/LIVING.md) | The rulebook's rules for living documents, the questions file and the invariants ledger. Frozen; do not edit. Read before writing or changing a living document. |
 | [docs/RECORDS.md](docs/RECORDS.md) | The rulebook's rules for decision records and claim records. Frozen; do not edit. Read before writing a record. |
-| [docs/REVIEWS.md](docs/REVIEWS.md) | The rulebook's rules for review records and screening logs. Frozen; do not edit. Read before running or recording a pass. |
+| [docs/REVIEWS.md](docs/REVIEWS.md) | The rulebook's rules for review records. Frozen; do not edit. Read before running or recording a pass. |
+| [docs/FUNNEL.md](docs/FUNNEL.md) | The rulebook's rules for the records of a counted search, the lines it owes and its screening logs. Frozen; do not edit. Read whole before a pass that runs a string search. |
 | [docs/SOURCES.md](docs/SOURCES.md) | The rulebook's rules for the bibliography and the standing of a source. Frozen; do not edit. Read before entering a work. |
 | [docs/PROSE.md](docs/PROSE.md) | The prose law, the rulebook's rules for every tracked byte of prose. Frozen; do not edit. Read before writing prose. |
-| [docs/METHOD.md](docs/METHOD.md) | The method of a pass over the literature from the first seed to the screening, and the demo's field bindings, marked. Frozen beyond the marked paragraphs. Read whole before running a pass. |
-| [docs/FOLD.md](docs/FOLD.md) | The method of a pass from its checks to its record, and the forms a pass takes. Frozen; do not edit. Read whole before running a pass. |
+| [docs/BLOCKS.md](docs/BLOCKS.md) | The five blocks every pass draws on, the scope, the fetch, the reading, the checks and the fold. Frozen; do not edit. Read whole before running a pass. |
+| [docs/FINDING.md](docs/FINDING.md) | The seven blocks that find works, each with the line it leaves in the record. Frozen; do not edit. Read whole before a pass that finds works. |
+| [docs/METHOD.md](docs/METHOD.md) | The method of a counted search, from its strings to its completeness check, and the demo's field bindings, marked. Frozen beyond the marked paragraphs. Read whole before a pass that runs a string search. |
 | [docs/BASELINE.md](docs/BASELINE.md) | The repository baseline: always-present files, never-tracked files, and their modification rules. |
 | [docs/decisions/](docs/decisions/) | Immutable decision records holding the project's "why". Read the relevant record before revisiting a settled topic; never edit an accepted record beyond its status line and a dead link's target. |
 | [docs/claims/](docs/claims/) | Immutable claim records holding what the inquiry holds true, on what evidence, at which pin. |
 | [docs/arrows/](docs/arrows/) | One living manifest per arrow: its style, the question it serves, and the claims resting on it. |
-| [docs/reviews/](docs/reviews/) | One immutable record per pass over the literature: the slice, the boundary searched, the stages run or collapsed, what was found and what it changed. |
+| [docs/reviews/](docs/reviews/) | One immutable record per pass over the literature: the slice, the type and the chain of blocks it ran, what it looked at, what was found and what it changed. |
 | [docs/screening/](docs/screening/) | One immutable log per reader of a pass that screened: every record, its decision and its reason, so the funnel's contents survive. |
 | [arrows/coinwise/README.md](arrows/coinwise/README.md) | The demo arrow: what it measures, its commands, and its named incompleteness. |
 
