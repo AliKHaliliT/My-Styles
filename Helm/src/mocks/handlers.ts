@@ -2,15 +2,15 @@
  * The demo harbor's API, one MSW handler per endpoint.
  *
  * Handlers enforce auth and answer in wire shapes, refusing in the envelope
- * the family's server uses, with a little latency so the pending states are
- * visible. Swapping this pretend backend for a real one means flipping
- * VITE_API_MODE; no client code changes.
+ * the family's server uses. Each waits by the mock library's own clock, a
+ * realistic latency in a browser so the pending states are visible and next
+ * to nothing under Node, so no suite waits on the demo. Swapping this
+ * pretend backend for a real one means flipping VITE_API_MODE; no client
+ * code changes.
  */
 import { HttpResponse, delay, http } from "msw"
 
 import * as db from "./db"
-
-const LATENCY_MS = 300
 
 /**
  * Pulls the bearer token off a request.
@@ -50,7 +50,7 @@ function unauthorized(): Response {
 /** The MSW request handlers answering the same HTTP a real backend would. */
 export const handlers = [
   http.post("/api/auth/session", async ({ request }) => {
-    await delay(LATENCY_MS)
+    await delay()
     const body = (await request.json()) as { username?: unknown; password?: unknown }
     const session = db.createSession(
       typeof body.username === "string" ? body.username : "",
@@ -63,7 +63,7 @@ export const handlers = [
   }),
 
   http.get("/api/vessels", async ({ request }) => {
-    await delay(LATENCY_MS)
+    await delay()
     if (!db.isValidToken(bearerToken(request))) {
       return unauthorized()
     }
@@ -71,7 +71,7 @@ export const handlers = [
   }),
 
   http.get("/api/vessels/:id", async ({ request, params }) => {
-    await delay(LATENCY_MS)
+    await delay()
     if (!db.isValidToken(bearerToken(request))) {
       return unauthorized()
     }
@@ -84,7 +84,7 @@ export const handlers = [
   }),
 
   http.post("/api/vessels/:id/departure", async ({ request, params }) => {
-    await delay(LATENCY_MS)
+    await delay()
     if (!db.isValidToken(bearerToken(request))) {
       return unauthorized()
     }
@@ -104,7 +104,7 @@ export const handlers = [
   }),
 
   http.get("/api/berths", async ({ request }) => {
-    await delay(LATENCY_MS)
+    await delay()
     if (!db.isValidToken(bearerToken(request))) {
       return unauthorized()
     }
@@ -112,7 +112,7 @@ export const handlers = [
   }),
 
   http.post("/api/arrivals", async ({ request }) => {
-    await delay(LATENCY_MS)
+    await delay()
     if (!db.isValidToken(bearerToken(request))) {
       return unauthorized()
     }
