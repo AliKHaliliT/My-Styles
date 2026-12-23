@@ -45,7 +45,7 @@
     "eslint-plugin-react-refresh": "^0.5.7",
     "eslint-plugin-sonarjs": "^4.2.2",
     "globals": "^17.14.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^27.4.0",
     "msw": "^2.15.0",
     "tailwindcss": "^4.3.3",
     "typescript": "~5.9.3",
