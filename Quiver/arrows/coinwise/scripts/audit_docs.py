@@ -31,6 +31,7 @@ from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from datetime import date, datetime, timedelta
+from functools import wraps
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1970,43 +1971,67 @@ def unrun_checks() -> list[str]:
     return unrun
 
 
+# The advisories among the audit's checks, which write to the advice and never to the findings.
+ADVISORIES: tuple[Callable[[list[str]], None], ...] = (advise_forms, advise_vocabulary, advise_splices)
+# The whole audit, each check in the order a run makes it. A proof names the checks its plants are judged by from
+# this list and from nowhere else, so no proof can judge a plant by a check the whole audit does not run.
+CHECKS: tuple[Callable[..., object], ...] = (
+    *ADVISORIES,
+    check_documents,
+    check_invariants,
+    check_record_links,
+    check_docs_zone,
+    check_record_names,
+    check_upstream_kept,
+    check_upstream,
+    check_dispositions,
+    check_template_copies,
+    check_em_dashes,
+    check_invisible,
+    check_encoding,
+    check_bare_citations,
+    check_nested,
+    check_seams,
+    check_rooms,
+    check_ignored_working_trees,
+    check_action_pins,
+    check_stale_branches,
+    check_layout,
+    check_import_graph,
+    check_record_immutability,
+    check_docstrings,
+    check_version_story,
+)
+# The checks named by the proof that is running. It is empty outside a proof and inside a proof that names none,
+# and a run then makes the whole audit.
+NAMED: tuple[Callable[..., object], ...] = ()
+
+
+def checks_of(named: tuple[Callable[..., object], ...]) -> tuple[Callable[..., object], ...]:
+    """The checks one run makes, the audit's whole list where none is named and the named ones alone, in the list's order, where a proof names its own."""
+    return tuple(check for check in CHECKS if not named or check in named)
+
+
 def run() -> tuple[list[str], list[str], list[Path]]:
-    """Every disagreement between the tree and its conventions, every piece of advice, and the package roots the layout was held over."""
+    """Every disagreement between the tree and its conventions, every piece of advice, and the package roots the layout was held over; the whole audit answers, or the named checks alone inside a proof that names its own."""
     with run_memory():
-        return audit_once()
+        return audit_once(checks_of(NAMED))
 
 
-def audit_once() -> tuple[list[str], list[str], list[Path]]:
-    """One pass of every check over the tree as it stands, with the run's memory of it open."""
+def audit_once(checks: tuple[Callable[..., object], ...]) -> tuple[list[str], list[str], list[Path]]:
+    """One pass of the checks given over the tree as it stands, with the run's memory of it open."""
     problems: list[str] = []
     advice: list[str] = []
-    advise_forms(advice)
-    advise_vocabulary(advice)
-    advise_splices(advice)
-    check_documents(problems)
-    check_invariants(problems, advice)
-    check_record_links(problems)
-    check_docs_zone(problems)
-    check_record_names(problems)
-    check_upstream_kept(problems)
-    check_upstream(problems)
-    check_dispositions(problems)
-    check_template_copies(problems)
-    check_em_dashes(problems)
-    check_invisible(problems)
-    check_encoding(problems)
-    check_bare_citations(problems)
-    check_nested(problems)
-    check_seams(problems)
-    check_rooms(problems)
-    check_ignored_working_trees(problems)
-    check_action_pins(problems)
-    check_stale_branches(problems)
-    held = check_layout(problems)
-    check_import_graph(problems)
-    check_record_immutability(problems)
-    check_docstrings(problems)
-    check_version_story(problems)
+    held: list[Path] = []
+    for check in checks:
+        if check in ADVISORIES:
+            check(advice)
+        elif check is check_invariants:
+            check_invariants(problems, advice)
+        elif check is check_layout:
+            held = check_layout(problems)
+        else:
+            check(problems)
     return problems, advice, held
 
 
@@ -2178,6 +2203,35 @@ def remove_planted(path: Path, stop: Path) -> None:
         parent = parent.parent
 
 
+def judged_by(*named: Callable[..., object]) -> Callable[[Callable[[], int]], Callable[[], int]]:
+    """Name the checks a proof's plants are judged by, so every run the proof asks for makes those checks alone.
+
+    A plant that must raise a finding is judged by the check that raises it. A proof that names no
+    check runs the whole audit. That is how a plant that every check must leave alone or read past
+    is proved, because only the whole audit asks every check. A name the audit's list does not hold
+    is refused where the proof is defined, because a plant judged by a check the audit never makes
+    proves nothing of the audit.
+    """
+    strangers = [check.__name__ for check in named if check not in CHECKS]
+    if strangers:
+        raise ValueError(f"{', '.join(strangers)}: named by a proof and not among the audit's checks")
+
+    def naming(proof: Callable[[], int]) -> Callable[[], int]:
+        @wraps(proof)
+        def judged() -> int:
+            global NAMED
+            held, NAMED = NAMED, named
+            try:
+                return proof()
+            finally:
+                NAMED = held
+
+        return judged
+
+    return naming
+
+
+@judged_by(check_docs_zone, check_record_names, check_action_pins)
 def prove_file_plants() -> int:
     """Each untracked plant raises its finding and leaves no trace."""
     failures = 0
@@ -2192,6 +2246,7 @@ def prove_file_plants() -> int:
     return failures
 
 
+@judged_by(check_documents)
 def prove_append_plants() -> int:
     """Each plant appended to a living document raises its finding, and the document's bytes come back."""
     failures = 0
@@ -2223,6 +2278,7 @@ INVARIANT_PLANTS = [
 ]
 
 
+@judged_by(check_invariants)
 def prove_invariant_plants() -> int:
     """Each malformed or unbound row raises its finding, a legal row raises none, the review row is advised, and the bytes come back."""
     ledger = ROOT / "docs/INVARIANTS.md"
@@ -2249,6 +2305,7 @@ def prove_invariant_plants() -> int:
     return failures
 
 
+@judged_by(check_rooms, check_docs_zone, check_em_dashes, check_invisible, check_bare_citations, check_seams)
 def prove_tracked_plants() -> int:
     """Each plant the tracked-tree checks read raises its finding; nothing reaches a commit."""
     failures = 0
@@ -2471,6 +2528,7 @@ def prove_overlay_guide() -> int:
     return failures
 
 
+@judged_by(check_em_dashes)
 def prove_record_dashes() -> int:
     """A record over the budget born in this working tree is judged; one born before the rule arrived is left to history, so the rehearsal proves that half."""
     decisions = ROOT / "docs/decisions"
@@ -2488,6 +2546,7 @@ def prove_record_dashes() -> int:
         target.unlink(missing_ok=True)
 
 
+@judged_by(check_docs_zone)
 def prove_twin_numbers() -> int:
     """Two records sharing one number are reported, naming both."""
     taken = {p.name[:4] for p in (ROOT / "docs/decisions").glob("*.md")}
@@ -2512,6 +2571,7 @@ def state_variants() -> list[tuple[str, str, str]]:
     ]
 
 
+@judged_by(check_documents)
 def prove_state_plants() -> int:
     """The STATE schema's decidable rules fire: the four sections, the horizon, and the cap on Now."""
     state = ROOT / "STATE.md"
@@ -2866,6 +2926,7 @@ def upstream_variants() -> list[tuple[str, str | None]]:
     ]
 
 
+@judged_by(check_upstream)
 def prove_upstream_plants() -> int:
     """A legal UPSTREAM.md passes and each rule of its schema fires; the path and its index row are borrowed and given back."""
     failures = 0
@@ -2889,6 +2950,7 @@ def prove_upstream_plants() -> int:
     return failures
 
 
+@judged_by(check_docstrings)
 def prove_docstring_plants() -> int:
     """Each decidable docstring rule fires against one planted source file, and a raise caught in its own body is left alone."""
     roots = python_roots()
@@ -2907,6 +2969,7 @@ def prove_docstring_plants() -> int:
         target.unlink()
 
 
+@judged_by(check_layout)
 def prove_layout_plants() -> int:
     """A directory holding both subpackages and modules, and an __init__.py that is not a door, are reported."""
     roots = python_roots()
@@ -2936,6 +2999,7 @@ def prove_layout_plants() -> int:
     return failures
 
 
+@judged_by(check_layout)
 def prove_src_shape() -> int:
     """A loose module under src/ is reported, where the tree has a src/ layout."""
     src = ROOT / "src"
@@ -2950,6 +3014,7 @@ def prove_src_shape() -> int:
         loose.unlink()
 
 
+@judged_by(check_version_story)
 def prove_version_plant() -> int:
     """A floor claim that disagrees with the declared version is reported."""
     declared = declared_python()
@@ -2966,6 +3031,7 @@ def prove_version_plant() -> int:
         readme.write_bytes(original)
 
 
+@judged_by(check_documents)
 def prove_module_plant() -> int:
     """A backticked module under a package root that is not on disk is reported."""
     roots = python_roots()
@@ -2982,6 +3048,7 @@ def prove_module_plant() -> int:
         agents.write_bytes(original)
 
 
+@judged_by(check_documents)
 def prove_citation_plant() -> int:
     """A record cited without its title is reported, and the same citation with the title passes."""
     record = next(iter(sorted((ROOT / "docs/decisions").glob("*.md"))), None)
@@ -3004,6 +3071,7 @@ def prove_citation_plant() -> int:
     return failures
 
 
+@judged_by(advise_forms)
 def prove_dense_plant() -> int:
     """A prose paragraph naming eight references is advised, and the same eight names as a list are not."""
     agents = ROOT / "AGENTS.md"
@@ -3057,6 +3125,7 @@ def record_with_bullet() -> tuple[Path, str] | None:
     return None
 
 
+@judged_by(check_record_immutability)
 def prove_immutability() -> int:
     """A body edit to an accepted record fails and a Status flip alone passes.
 
@@ -3081,6 +3150,7 @@ def prove_immutability() -> int:
     return failures
 
 
+@judged_by(check_record_immutability)
 def prove_bullet_edit() -> int:
     """One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header."""
     found = record_with_bullet()
@@ -3102,6 +3172,7 @@ def free_number(folder: Path, start: int) -> str:
     return next(f"{n:04d}" for n in range(start, 10000) if f"{n:04d}" not in taken)
 
 
+@judged_by(check_template_copies)
 def prove_template_copy() -> int:
     """A record of the project's own whose body is an inherited record's is reported, whatever its number and status."""
     decisions = ROOT / "docs/decisions"
@@ -3124,6 +3195,7 @@ def prove_template_copy() -> int:
         remove_planted(template, ROOT / "docs")
 
 
+@judged_by(check_dispositions)
 def prove_disposition() -> int:
     """A record the inherited folder gains with no citing record fails, and the same record cited passes.
 
@@ -3222,6 +3294,7 @@ def prove_landed_choice() -> int:
     return failures
 
 
+@judged_by(check_record_immutability)
 def prove_link_repair() -> int:
     """A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails; the plants land on a record the last commit holds."""
     failures = 0
@@ -3268,6 +3341,7 @@ def prove_ignored_path() -> int:
             settings.rmdir()
 
 
+@judged_by(check_documents)
 def prove_ignored_link() -> int:
     """A living document naming a path beyond a symbolic link is judged by the link, reported while the ignore file leaves the link out and passed once it covers it, the path absent behind the link either way."""
     agents = ROOT / "AGENTS.md"
@@ -3296,6 +3370,7 @@ def prove_ignored_link() -> int:
             link.unlink(missing_ok=True)
 
 
+@judged_by(check_record_links)
 def prove_record_link_plant() -> int:
     """A dead link in a record of the project's own is reported, and the same link in an inherited record is not."""
     decisions = ROOT / "docs/decisions"
@@ -3321,6 +3396,7 @@ def prove_record_link_plant() -> int:
     return failures
 
 
+@judged_by(advise_vocabulary)
 def prove_vocabulary_plant() -> int:
     """A banned word appended to the guide is advised, and the bytes come back."""
     agents = ROOT / "AGENTS.md"
@@ -3337,6 +3413,7 @@ def prove_vocabulary_plant() -> int:
         agents.write_bytes(original)
 
 
+@judged_by(advise_splices)
 def prove_splice_advice() -> int:
     """Three spliced clauses in a record main does not hold are advised, one across a wrap and one in a bullet, while the label, the list intro and a two-word label behind a list marker are not, and the record leaves."""
     decisions = ROOT / "docs/decisions"
@@ -3496,6 +3573,7 @@ STALE_BRANCH = "planted-stale-branch"
 STALE_BRANCH_BACK = ("branch", "-D", STALE_BRANCH)
 
 
+@judged_by(check_stale_branches)
 def prove_stale_branch() -> int:
     """A local branch already merged into main is reported, and the branch is removed again."""
     if not local_main():
@@ -3682,6 +3760,30 @@ def prove_proof_count() -> int:
     return failures + prove_exit_status()
 
 
+def prove_named_checks() -> int:
+    """A run makes the audit's whole list where no check is named and the named ones alone, in the list's order, where some are; a proof's naming holds for the proof's length and no longer; and a name the list does not hold is refused where it is given."""
+    given: list[tuple[Callable[..., object], ...]] = []
+
+    @judged_by(check_rooms, advise_forms)
+    def naming() -> int:
+        given.append(checks_of(NAMED))
+        return 0
+
+    naming()
+    failures = 0
+    if checks_of(()) != CHECKS:
+        failures += wrong("a run that names no check did not make the audit's whole list")
+    if given != [(advise_forms, check_rooms)]:
+        failures += wrong(f"a proof that named two checks was given {[[check.__name__ for check in checks] for checks in given]} to run")
+    if NAMED:
+        failures += wrong("a proof's naming outlived the proof")
+    try:
+        judged_by(prove_anchors)
+    except ValueError:
+        return failures
+    return failures + wrong("a name the audit's list does not hold was taken as one of its checks")
+
+
 def closed(failures: int, unproven: int) -> tuple[int, str]:
     """The exit status and the last lines the selftest gives for these counts, the lines kept off the terminal."""
     said = io.StringIO()
@@ -3731,6 +3833,7 @@ def prove_anchors() -> int:
     return failures
 
 
+@judged_by(check_import_graph)
 def prove_installed_root() -> int:
     """A root that lives on the import path and not in the tree passes the coverage check, and a root found nowhere stops the graph's build.
 
@@ -3764,6 +3867,7 @@ def prove_installed_root() -> int:
     return failures
 
 
+@judged_by(check_import_graph)
 def prove_hidden_directory() -> int:
     """A bare grouping directory below a door is invisible to the graph reader, so the coverage check names it with its remedy.
 
@@ -3793,6 +3897,7 @@ def prove_hidden_directory() -> int:
         shutil.rmtree(door, ignore_errors=True)
 
 
+@judged_by(check_ignored_working_trees)
 def prove_ignore_plant() -> int:
     """Dropping the working-tree lines from the ignore file raises the finding, and the bytes come back."""
     ignore = ROOT / ".gitignore"
@@ -3866,9 +3971,11 @@ def selftest() -> int:
     A plant builds what it needs and removes what it built, so the proof holds in a project
     built from this template as well as in the template; a rule that can only be planted with
     history, or that the tooling cannot be made to miss, is named as skipped rather than
-    counted as proven. A proof git keeps from planting is named as not proven, in git's own
-    words, and never counted as a broken rule, and a plant git would not take back is named as
-    still planted; either one fails the command.
+    counted as proven. A plant that must raise a finding is judged by the check that raises it,
+    which its proof names from the audit's own list, and a plant every check must leave alone
+    or read past is judged by the whole audit. A proof git keeps from planting is named as not
+    proven, in git's own words, and never counted as a broken rule, and a plant git would not
+    take back is named as still planted; either one fails the command.
     """
     baseline, _, _ = run()
     if baseline:
@@ -3881,6 +3988,7 @@ def selftest() -> int:
         prove_kept_refusal,
         prove_plant_round_trip,
         prove_proof_count,
+        prove_named_checks,
         prove_file_plants,
         prove_append_plants,
         prove_invariant_plants,
