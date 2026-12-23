@@ -35,7 +35,8 @@ kind a maintainer decides by recollection unless someone runs it.
   and that no work found sizes the drift in a rounded total is conjectured
   in
   [claim 0023, No work found sizes the tie rule's drift in a rounded total](claims/0023-no-work-found-sizes-the-tie-rule-s-drift-in-a-rounded-total.md),
-  which waits on four works a person must bring.
+  which stays open, four of its neighbors left unfetched because this
+  inquiry is a demonstration.
 - Constrained by what a runtime already does. Two runtimes default to
   opposite tie rules, held in
   [claim 0010, Two runtimes default to opposite tie rules](claims/0010-two-runtimes-default-to-opposite-tie-rules.md),
