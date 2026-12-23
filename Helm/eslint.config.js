@@ -45,6 +45,22 @@ const MOCKS_IMPORT = {
   message: "Only the bootstrap and the tests may import the mock backend.",
 }
 
+// The environment is read only through shared/config. The selector travels by name, because a
+// later block that adds a selector for some files replaces this rule's list whole for them.
+const ENV_READ = {
+  selector: "MemberExpression[object.meta.name='import'][object.property.name='meta'][property.name='env']",
+  message: "Read the environment through shared/config, never import.meta.env directly.",
+}
+
+// A handler of the pretend backend waits by the mock library's own clock, delay() with no
+// argument, a realistic wait in a browser and next to nothing under Node. A wait written out,
+// a number or a name that holds one, is paid by every suite that asks the backend. Decision
+// 0155 carries the measurement and decision 0156 the refusal.
+const HANDLER_WAIT = {
+  selector: "CallExpression[arguments.length>0]:matches([callee.name='delay'], [callee.property.name='delay'])",
+  message: "A handler waits by delay() with no argument, the mock library's own clock; a wait written out is paid by every suite that asks the backend.",
+}
+
 // One rule per layer: ESLint's later config wins for a matching file, so the
 // directional patterns and the deep-import pattern have to travel together.
 const layerRules = LAYERS.map(({ files, forbid, sliced }) => ({
@@ -96,13 +112,7 @@ export default tseslint.config(
       "no-warning-comments": ["error", { terms: ["todo", "fixme", "xxx", "hack"], location: "anywhere" }],
       // The environment is read only through shared/config, and all HTTP goes through
       // shared/api's request; both rules are checked here, with the two homes excepted below.
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: "MemberExpression[object.meta.name='import'][object.property.name='meta'][property.name='env']",
-          message: "Read the environment through shared/config, never import.meta.env directly.",
-        },
-      ],
+      "no-restricted-syntax": ["error", ENV_READ],
       "no-restricted-globals": [
         "error",
         { name: "fetch", message: "All HTTP goes through shared/api's request." },
@@ -114,6 +124,13 @@ export default tseslint.config(
     rules: {
       "no-restricted-syntax": "off",
       "no-restricted-globals": "off",
+    },
+  },
+  {
+    // The pretend backend's handlers keep the rule above and gain one of their own.
+    files: ["src/mocks/**"],
+    rules: {
+      "no-restricted-syntax": ["error", ENV_READ, HANDLER_WAIT],
     },
   },
   {

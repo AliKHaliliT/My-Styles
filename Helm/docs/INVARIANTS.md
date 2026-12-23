@@ -20,6 +20,7 @@ What must stay true about this product, one row per claim, each bound to the hol
 | The schedule-arrival form takes no second submission while the first is on its way, so the backend is asked once. | `tests/src/features/schedule-arrival/ScheduleArrivalForm.test.tsx` "takes no second submission while the first is on its way" | listed cases |
 | A field showing its error keeps its label as its accessible name and carries the message as its description. | `tests/src/shared/ui/TextField.test.tsx` "keeps its label as the input's accessible name while a message shows" | listed cases |
 | The mock backend is wired only when the build is not for production. | review | review |
+| No handler of the mock backend waits by a number, a name or a mode written out, so no suite waits on the demo's latency. | `eslint.config.js` "A handler waits by delay() with no argument" | impossible |
 | No request from a suite leaves the loopback, through fetch or through a Node HTTP function imported by name. | `tests/src/mocks/node.test.ts` "imported by name" | listed cases |
 | No suite replaces a collaborator by patching a module's internals. | `scripts/audit-docs.mjs` "module mocking is banned" | impossible |
 | An upstream entry carries no address, URL, email or absolute path. | `scripts/audit-docs.mjs` "checkUpstream" | impossible |
