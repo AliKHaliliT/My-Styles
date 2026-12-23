@@ -3054,19 +3054,52 @@ ADVISORY_BODY = (
 )
 
 
+@contextmanager
+def planted_alone(rel: str, content: str) -> Generator[None]:
+    """One planted file for the length of the block, in folders built where the tree has none and taken away with it, so a plant holds in a tree that lacks the folder it is written into."""
+    target = ROOT / rel
+    built = [folder for folder in (ROOT / parent for parent in reversed(Path(rel).parents[:-1])) if not folder.exists()]
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        yield
+    finally:
+        target.unlink(missing_ok=True)
+        for folder in reversed(built):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+
+
+def prove_plant_folders() -> int:
+    """A plant builds the folders the tree lacks and takes them away with it, and leaves standing a folder that stood before it."""
+    stood = ROOT / "planted-stood"
+    failures = 0
+    try:
+        stood.mkdir()
+        for rel, built in (("planted-absent/deep/note.md", "planted-absent"), ("planted-stood/deep/note.md", "planted-stood/deep")):
+            with planted_alone(rel, "A planted line.\n"):
+                written = (ROOT / rel).is_file()
+            if not written or (ROOT / built).exists():
+                failures += 1
+                print(f"WRONG: a plant at {rel} was {'written' if written else 'not written'}, and {built}/, which it built, {'stayed' if (ROOT / built).exists() else 'left'}")
+        if not stood.is_dir():
+            failures += 1
+            print("WRONG: a plant took away a folder that stood before it")
+    finally:
+        shutil.rmtree(stood, ignore_errors=True)
+        shutil.rmtree(ROOT / "planted-absent", ignore_errors=True)
+    return failures
+
+
 def prove_single_plants() -> int:
-    """Each single-file plant raises the finding it was written to raise."""
+    """Each single-file plant raises the finding it was written to raise, in a folder it builds where the tree has none."""
     failures = 0
     for rel, content, expect in PLANTS:
-        target = ROOT / rel
-        target.write_text(content, encoding="utf-8")
-        try:
+        with planted_alone(rel, content):
             problems, _ = run(ROOT)
-            if not any(expect in p for p in problems):
-                failures += 1
-                print(f"WRONG: plant {rel} did not raise {expect!r}")
-        finally:
-            target.unlink()
+        if not any(expect in p for p in problems):
+            failures += 1
+            print(f"WRONG: plant {rel} did not raise {expect!r}")
     return failures
 
 
@@ -5733,6 +5766,7 @@ def selftest() -> int:
         prove_kept_refusal,
         prove_plant_round_trip,
         prove_proof_count,
+        prove_plant_folders,
         prove_single_plants,
         prove_orphan_plant,
         prove_legal_plants,
