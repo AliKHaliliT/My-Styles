@@ -1,6 +1,6 @@
 # 0112. Carry up to five prose-only rules in one branch
 
-Status: Accepted
+Status: Superseded by [0154](0154-carry-up-to-five-commits-in-one-branch-code-among-them.md)
 Date: 2026-10-17
 
 ## Context

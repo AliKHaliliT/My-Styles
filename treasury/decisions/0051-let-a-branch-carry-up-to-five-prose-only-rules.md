@@ -1,6 +1,6 @@
 # 0051. Let a branch carry up to five prose-only rules
 
-Status: Accepted
+Status: Superseded by 0086
 Date: 2026-10-17
 
 ## Context
