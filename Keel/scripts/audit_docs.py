@@ -818,8 +818,11 @@ def advise_spelling(advice: list[str], limit: int = SPELLING_BATCH) -> None:
     """Misspellings in the files git tracks and no other, advised where codespell is installed and named as not run elsewhere; the tool is handed those files by name, a bounded run at a time, so nothing beside the tree is read.
 
     The pass spawns a process for each run of paths, so it runs once per audit command rather than with the
-    checks the proofs repeat forty times, and its proof calls it directly.
+    checks the proofs repeat forty times, and its proof calls it directly. A limit past the pass's own is
+    refused, because a run that long is one the pass never makes and one a system may refuse to start.
     """
+    if limit > SPELLING_BATCH:
+        raise ValueError(f"a run of {limit} characters is longer than the {SPELLING_BATCH} the spelling pass allows itself")
     tool = shutil.which("codespell")
     if tool is None:
         return
@@ -3506,9 +3509,34 @@ def prove_spelling_batches() -> int:
     return failures
 
 
+def reach_limits(paths: list[str]) -> tuple[int, ...]:
+    """The limits the proof of the pass's reach cuts the paths at, the pass's own and, where half the paths' length is shorter, that as well, so a short tree is still cut in two and no tree is handed to the tool in a run longer than the pass makes."""
+    halved = sum(len(path) + 1 for path in paths) // 2 + 1
+    return (SPELLING_BATCH, halved) if halved < SPELLING_BATCH else (SPELLING_BATCH,)
+
+
+def prove_reach_limits() -> int:
+    """A short tree is cut at the pass's own limit and at half its paths' length, a tree whose half reaches that limit at the pass's own alone, and the pass refuses a run longer than its own."""
+    many = ["a" * 99] * (SPELLING_BATCH // 50 + 1)
+    cuts: tuple[tuple[list[str], tuple[int, ...]], ...] = (
+        (["aa", "bbb"], (SPELLING_BATCH, 4)),
+        (["a" * (2 * SPELLING_BATCH - 3)], (SPELLING_BATCH,)),
+        (many, (SPELLING_BATCH,)),
+    )
+    failures = 0
+    for paths, wanted in cuts:
+        if reach_limits(paths) != wanted:
+            failures += wrong(f"{len(paths)} path(s) of {sum(len(path) + 1 for path in paths)} characters were cut at {reach_limits(paths)}")
+    try:
+        advise_spelling([], SPELLING_BATCH + 1)
+    except ValueError:
+        return failures
+    return failures + wrong("a run longer than the spelling pass allows itself was taken")
+
+
 def prove_spelling_reach() -> int:
-    """The spelling pass reads a tracked file under a plain name and passes over one under a hidden name or a name in the skip list, as the tool's walk did, whole and with the paths cut into runs, the last run read like the first."""
-    failures = prove_spelling_batches()
+    """The spelling pass reads a tracked file under a plain name and passes over one under a hidden name or a name in the skip list, as the tool's walk did, at the pass's own limit and, in a tree short enough for one run or two, cut at half its paths' length as well, the last run read like the first."""
+    failures = prove_spelling_batches() + prove_reach_limits()
     if shutil.which("codespell") is None:
         print("spelling reach plants skipped: codespell is not on PATH")
         return failures
@@ -3526,8 +3554,7 @@ def prove_spelling_reach() -> int:
         paths = spelling_paths(set(own_files()) - declared_generated())
         if paths != sorted(paths):
             failures += wrong("the paths the spelling pass reads came out of their order")
-        halved = sum(len(path) + 1 for path in paths) // 2 + 1
-        for limit in (SPELLING_BATCH, halved):
+        for limit in reach_limits(paths):
             advice: list[str] = []
             advise_spelling(advice, limit)
             for rel, read in SPELLING_REACH:
