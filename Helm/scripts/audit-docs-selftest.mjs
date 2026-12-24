@@ -1240,6 +1240,33 @@ function proveIgnoredPath() {
 }
 
 /**
+ * With the ignore file carrying carriage returns and a blank line, a folder the tree lacks is still reported
+ * where a living document names it with its slash, and a folder and a file that file covers are still left
+ * alone; both files come back.
+ */
+function proveReturnedIgnore() {
+  const agents = join(ROOT, "AGENTS.md");
+  const ignore = join(ROOT, ".gitignore");
+  if (!existsSync(agents) || !existsSync(ignore) || !existsSync(join(ROOT, "docs"))) {
+    console.log("returned ignore plant skipped: no AGENTS.md, no .gitignore or no docs folder in this tree");
+    return;
+  }
+  const original = readFileSync(agents);
+  const kept = readFileSync(ignore);
+  const planted = `${kept.toString("utf-8").replaceAll("\r\n", "\n").replace(/\n+$/, "")}\n\n# Planted\ndocs/planted-covered/\ndocs/planted-covered.json\n\n`;
+  try {
+    writeFileSync(ignore, planted.replaceAll("\n", "\r\n"));
+    writeFileSync(agents, Buffer.concat([original, Buffer.from("\nNames `docs/planted-ghost/`, `docs/planted-covered/` and `docs/planted-covered.json` in passing.\n")]));
+    const problems = audit();
+    expect(problems, "names `docs/planted-ghost/`, which does not exist", "a folder the tree lacks, named under an ignore file with carriage returns");
+    if (problems.some((p) => p.includes("planted-covered"))) wrong("a path the ignore file covers was reported under an ignore file with carriage returns");
+  } finally {
+    writeFileSync(ignore, kept);
+    writeFileSync(agents, original);
+  }
+}
+
+/**
  * A living document naming a path beyond a symbolic link is judged by the link, reported while the ignore
  * file leaves the link out and passed once it covers it, the path absent behind the link either way.
  */
@@ -1701,5 +1728,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));

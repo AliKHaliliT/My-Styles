@@ -308,8 +308,22 @@ def repo_relative(token: str) -> str:
     return token[2:] if token.startswith("./") else token.lstrip("/")
 
 
+# A file no tree holds, which git is asked about in place of a folder named with its slash. A path asked with its
+# slash has nothing after the slash, and git takes a blank line of an ignore file that carries carriage returns
+# for a pattern that matches exactly that, so in such a checkout every folder named with its slash read as
+# ignored. A file in the folder has a name after the slash, which a blank line does not match, and a pattern
+# that covers the folder covers the file in it. The name carries no dot, so a pattern for an extension leaves it
+# alone.
+ASKED_FILE = "asked-of-the-ignore-file-and-never-written"
+
+
+def asked(rel: str) -> str:
+    """The path git is asked about for a token, the token itself or, for a folder named with its slash, a file in that folder."""
+    return rel + ASKED_FILE if rel.endswith("/") else rel
+
+
 def ignored(token: str) -> bool:
-    """Whether git ignores the path a token names, asked with its trailing slash kept so a directory pattern answers.
+    """Whether git ignores the path a token names, a folder named with its slash being judged by a file in it, which a pattern for the folder covers and a blank line never does.
 
     An ignored path is by declaration not part of the tree, so a living document naming one claims
     nothing the tree can be held to, whatever happens to exist on the machine the audit runs on.
@@ -319,7 +333,7 @@ def ignored(token: str) -> bool:
     # file that covers the link covers everything reached through it.
     rel = repo_relative(token)
     while rel:
-        done = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=ROOT, capture_output=True, check=False)  # noqa: S603, S607
+        done = subprocess.run(["git", "check-ignore", "-q", "--", asked(rel)], cwd=ROOT, capture_output=True, check=False)  # noqa: S603, S607
         if done.returncode in (0, 1):
             return done.returncode == 0
         rel = rel.rstrip("/").rpartition("/")[0]
@@ -3345,6 +3359,28 @@ def prove_ignored_path() -> int:
 
 
 @judged_by(check_documents)
+def prove_returned_ignore() -> int:
+    """With the ignore file carrying carriage returns and a blank line, a folder the tree lacks is still reported where a living document names it with its slash, and a folder and a file that file covers are still left alone; every file comes back."""
+    agents, ignore = ROOT / "AGENTS.md", ROOT / ".gitignore"
+    if not agents.exists() or not ignore.exists() or not (ROOT / "docs").is_dir():
+        print("returned ignore plant skipped: no AGENTS.md, no .gitignore or no docs folder in this tree")
+        return 0
+    original, kept = agents.read_bytes(), ignore.read_bytes()
+    planted = kept.decode("utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n# Planted\ndocs/planted-covered/\ndocs/planted-covered.json\n\n"
+    try:
+        ignore.write_bytes(planted.replace("\n", "\r\n").encode("utf-8"))
+        agents.write_bytes(original + b"\nNames `docs/planted-ghost/`, `docs/planted-covered/` and `docs/planted-covered.json` in passing.\n")
+        problems = run()[0]
+        failures = expect(problems, "names `docs/planted-ghost/`, which does not exist", "a folder the tree lacks, named under an ignore file with carriage returns")
+        if any("planted-covered" in p for p in problems):
+            failures += wrong("a path the ignore file covers was reported under an ignore file with carriage returns")
+        return failures
+    finally:
+        ignore.write_bytes(kept)
+        agents.write_bytes(original)
+
+
+@judged_by(check_documents)
 def prove_ignored_link() -> int:
     """A living document naming a path beyond a symbolic link is judged by the link, reported while the ignore file leaves the link out and passed once it covers it, the path absent behind the link either way."""
     agents = ROOT / "AGENTS.md"
@@ -4053,6 +4089,7 @@ def selftest() -> int:
         prove_bullet_edit,
         prove_link_repair,
         prove_ignored_path,
+        prove_returned_ignore,
         prove_ignored_link,
         prove_record_link_plant,
         prove_template_copy,

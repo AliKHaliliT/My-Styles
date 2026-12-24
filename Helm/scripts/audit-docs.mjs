@@ -254,17 +254,27 @@ function looksLikePath(token) {
   return existsSync(resolve(ROOT, first));
 }
 
+// A file no tree holds, which git is asked about in place of a folder named with its slash. A path asked with
+// its slash has nothing after the slash, and git takes a blank line of an ignore file that carries carriage
+// returns for a pattern that matches exactly that, so in such a checkout every folder named with its slash
+// read as ignored. A file in the folder has a name after the slash, which a blank line does not match, and a
+// pattern that covers the folder covers the file in it. The name carries no dot, so a pattern for an extension
+// leaves it alone.
+const ASKED_FILE = "asked-of-the-ignore-file-and-never-written";
+
 /**
- * Whether git ignores the path a token names, asked with its trailing slash kept so a directory pattern
- * answers. An ignored path is by declaration not part of the tree, so a living document naming one claims
- * nothing the tree can be held to, whatever happens to exist on the machine the audit runs on. A path git
- * refuses to judge, one beyond a symbolic link, is judged by the nearest ancestor git answers for, because
- * the ignore file that covers the link covers everything reached through it.
+ * Whether git ignores the path a token names, a folder named with its slash being judged by a file in it,
+ * which a pattern for the folder covers and a blank line never does. An ignored path is by declaration not
+ * part of the tree, so a living document naming one claims nothing the tree can be held to, whatever happens
+ * to exist on the machine the audit runs on. A path git refuses to judge, one beyond a symbolic link, is
+ * judged by the nearest ancestor git answers for, because the ignore file that covers the link covers
+ * everything reached through it.
  */
 function ignored(token) {
   let rel = token.replace(/^\.?\//, "");
   while (rel) {
-    const status = spawnSync("git", ["check-ignore", "-q", "--", rel], { cwd: ROOT }).status;
+    const asked = rel.endsWith("/") ? `${rel}${ASKED_FILE}` : rel;
+    const status = spawnSync("git", ["check-ignore", "-q", "--", asked], { cwd: ROOT }).status;
     if (status === 0 || status === 1) return status === 0;
     rel = rel.replace(/\/+$/, "").split("/").slice(0, -1).join("/");
   }

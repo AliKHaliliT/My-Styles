@@ -1045,8 +1045,22 @@ def repo_relative(token: str) -> str:
     return token[2:] if token.startswith("./") else token.lstrip("/")
 
 
+# A file no tree holds, which git is asked about in place of a folder named with its slash. A path asked with its
+# slash has nothing after the slash, and git takes a blank line of an ignore file that carries carriage returns
+# for a pattern that matches exactly that, so in such a checkout every folder named with its slash read as
+# ignored. A file in the folder has a name after the slash, which a blank line does not match, and a pattern
+# that covers the folder covers the file in it. The name carries no dot, so a pattern for an extension leaves it
+# alone.
+ASKED_FILE = "asked-of-the-ignore-file-and-never-written"
+
+
+def asked(rel: str) -> str:
+    """The path git is asked about for a token, the token itself or, for a folder named with its slash, a file in that folder."""
+    return rel + ASKED_FILE if rel.endswith("/") else rel
+
+
 def ignored(token: str, root: Path) -> bool:
-    """Whether git ignores the path a token names, asked with its trailing slash kept so a directory pattern answers.
+    """Whether git ignores the path a token names, a folder named with its slash being judged by a file in it, which a pattern for the folder covers and a blank line never does.
 
     An ignored path is by declaration not part of the tree, so a living document naming one claims
     nothing the tree can be held to, whatever happens to exist on the machine the audit runs on.
@@ -1056,7 +1070,7 @@ def ignored(token: str, root: Path) -> bool:
     # file that covers the link covers everything reached through it.
     rel = repo_relative(token)
     while rel:
-        done = subprocess.run(["git", "check-ignore", "-q", "--", rel], cwd=root, capture_output=True, check=False)
+        done = subprocess.run(["git", "check-ignore", "-q", "--", asked(rel)], cwd=root, capture_output=True, check=False)
         if done.returncode in (0, 1):
             return done.returncode == 0
         rel = rel.rstrip("/").rpartition("/")[0]
@@ -1067,11 +1081,12 @@ def ignored_many(rels: list[str], root: Path) -> set[str]:
     """The paths among these the ignore file covers, asked of git in one call, or one by one where git refuses the batch."""
     if not rels:
         return set()
+    named = {asked(rel): rel for rel in rels}
     done = subprocess.run(
-        ["git", "check-ignore", "--stdin", "-z"], cwd=root, input="\0".join(rels), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+        ["git", "check-ignore", "--stdin", "-z"], cwd=root, input="\0".join(named), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     if done.returncode in (0, 1):
-        return {rel for rel in done.stdout.split("\0") if rel}
+        return {named[path] for path in done.stdout.split("\0") if path in named}
     return {rel for rel in rels if ignored(rel, root)}
 
 
@@ -4513,6 +4528,36 @@ def prove_ignored_path() -> int:
             settings.rmdir()
 
 
+def prove_returned_ignore() -> int:
+    """With the ignore file carrying carriage returns and a blank line, a folder the tree lacks is still reported where a living document names it with its slash and where a claim records it, a folder and a file that file covers are still left alone, and the two folders are told apart when git is asked in one call; every file comes back."""
+    agents, ignore, claims = ROOT / "AGENTS.md", ROOT / ".gitignore", ROOT / "docs/claims"
+    if not agents.exists() or not ignore.exists():
+        print("returned ignore plant skipped: no AGENTS.md or no .gitignore in this tree")
+        return 0
+    number = free_number(claims, 930)
+    claim = claims / f"{number}-planted-returned.md"
+    original, kept = agents.read_bytes(), ignore.read_bytes()
+    planted = kept.decode("utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n# Planted\ndocs/planted-covered/\ndocs/planted-covered.json\n\n"
+    try:
+        ignore.write_bytes(planted.replace("\n", "\r\n").encode("utf-8"))
+        agents.write_bytes(original + b"\nNames `docs/planted-ghost/`, `docs/planted-covered/` and `docs/planted-covered.json` in passing.\n")
+        claim.write_text(ADVISORY_BODY.format(num=number, status="Supported", evidence="Recorded: one paid run, preserved as `docs/planted-ghost-runs/`."), encoding="utf-8")
+        problems = run(ROOT)[0]
+        failures = expect_finding(problems, "names `docs/planted-ghost/`, which does not exist", "a folder the tree lacks, named under an ignore file with carriage returns")
+        failures += expect_finding(problems, "recorded evidence names `docs/planted-ghost-runs/`, which the tree does not hold", "a folder the tree lacks, recorded under an ignore file with carriage returns")
+        if any("planted-covered" in p for p in problems):
+            failures += 1
+            print("WRONG: a path the ignore file covers was reported under an ignore file with carriage returns")
+        if ignored_many(["docs/planted-covered/", "docs/planted-ghost/"], ROOT) != {"docs/planted-covered/"}:
+            failures += 1
+            print("WRONG: asked in one call under an ignore file with carriage returns, a folder that file covers and a folder the tree lacks were not told apart")
+        return failures
+    finally:
+        ignore.write_bytes(kept)
+        agents.write_bytes(original)
+        claim.unlink(missing_ok=True)
+
+
 def prove_manifest_edit() -> int:
     """An edit to an arrow manifest's own words passes, because a manifest is a living document and never a record."""
     manifests = sorted((ROOT / "docs/arrows").glob("*.md")) if (ROOT / "docs/arrows").exists() else []
@@ -5809,6 +5854,7 @@ def selftest() -> int:
         prove_manifest_edit,
         prove_link_repair,
         prove_ignored_path,
+        prove_returned_ignore,
         prove_record_link_plant,
         prove_state_plants,
         prove_state_points,
