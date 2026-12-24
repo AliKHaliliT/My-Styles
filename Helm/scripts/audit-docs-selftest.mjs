@@ -1641,6 +1641,27 @@ function provePlantRoundTrip() {
 
 const ALL_FIRE = "every rule fires";
 
+/**
+ * The proofs a selftest's source defines and nothing runs, each a function at the top of the file, named as a
+ * proof, whose name stands nowhere but where it is defined, a line that is a comment left out of the reading.
+ */
+function unrunProofs(source) {
+  const code = source.replace(/^\s*(\/\/|\/\*|\*).*$/gm, "");
+  const defined = [...code.matchAll(/^function (prove\w*)\(/gm)].map((match) => match[1]);
+  return defined.filter((name) => code.split(new RegExp(`\\b${name}\\b`)).length === 2).sort();
+}
+
+/**
+ * Of the proofs in a source of this proof's own making, one on the list, one called by that proof, one defined
+ * inside that proof and one left out, with a comment that still carries its name, the one left out alone is
+ * named as never run.
+ */
+function proveUnrunProofs() {
+  const planted = "function proveListed() {\n  function proveInside() {}\n  proveCalled();\n}\nfunction proveCalled() {}\nfunction proveLeftOut() {}\n// proveLeftOut waits here.\nrunProofs([proveListed]);\n";
+  const named = unrunProofs(planted);
+  if (named.join() !== "proveLeftOut") wrong(`of four planted proofs, one on the list, one called, one defined inside another and one left out, ${JSON.stringify(named)} were named as never run`);
+}
+
 /** Run each proof, and name each one git kept from planting with git's refusal, counted apart and never as a broken rule. */
 function runProofs(proofs) {
   let unproven = 0;
@@ -1771,5 +1792,8 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveUnlistedDocument, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveUnrunProofs, proveFilePlants, proveUnlistedDocument, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+// A proof this file defines and nothing runs proves nothing and says nothing, so each one is named here and
+// counted with the rules that did not fire.
+for (const name of unrunProofs(readFileSync(fileURLToPath(import.meta.url), "utf-8"))) wrong(`${name} is defined and nothing runs it; a proof stands on the selftest's list or is called by a proof that stands on it`);
 process.exit(close(failures, unproven));

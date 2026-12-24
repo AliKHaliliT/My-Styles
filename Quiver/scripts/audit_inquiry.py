@@ -14,6 +14,7 @@ Run with --selftest first on any change to this file, because a check that
 never fires and a check that cannot fire look identical.
 """
 
+import ast
 import fnmatch
 import io
 import os
@@ -5774,6 +5775,28 @@ def prove_unrun_report() -> int:
         state.write_bytes(original)
 
 
+def unrun_proofs(source: str) -> list[str]:
+    """The proofs a selftest's source defines and nothing runs, each a function at the top of the file, named as a proof, that stands on no list and that no function calls."""
+    tree = ast.parse(source)
+    defined = {node.name for node in tree.body if isinstance(node, ast.FunctionDef) and node.name.startswith("prove_")}
+    named = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    return sorted(defined - named)
+
+
+def prove_unrun_proofs() -> int:
+    """Of the proofs in a source of this proof's own making, one on the list, one called by that proof, one defined inside that proof and one left out, its line of the list commented away, the one left out alone is named as never run."""
+    planted = (
+        "def prove_listed():\n    def prove_inside():\n        return 0\n\n    return prove_called()\n\n\n"
+        "def prove_called():\n    return 0\n\n\n"
+        "def prove_left_out():\n    return 0\n\n\n"
+        "def selftest():\n    proofs = (\n        prove_listed,\n        # prove_left_out,\n    )\n    return proofs\n"
+    )
+    named = unrun_proofs(planted)
+    if named == ["prove_left_out"]:
+        return 0
+    return broken(f"of four planted proofs, one on the list, one called, one defined inside another and one left out, {named} were named as never run")
+
+
 ALL_FIRE = "every rule fires"
 
 
@@ -5836,6 +5859,7 @@ def selftest() -> int:
         prove_kept_refusal,
         prove_plant_round_trip,
         prove_proof_count,
+        prove_unrun_proofs,
         prove_plant_folders,
         prove_single_plants,
         prove_orphan_plant,
@@ -5901,6 +5925,9 @@ def selftest() -> int:
         prove_empty_tree,
     )
     failures, unproven = run_proofs(proofs)
+    # A proof this file defines and nothing runs proves nothing and says nothing, so each one is named here and
+    # counted with the rules that did not fire.
+    failures += sum(broken(f"{name} is defined and nothing runs it; a proof stands on the selftest's list or is called by a proof that stands on it") for name in unrun_proofs(Path(__file__).read_text(encoding="utf-8", errors="replace")))
     for folder in built_folders:
         if not any(folder.iterdir()):
             folder.rmdir()
