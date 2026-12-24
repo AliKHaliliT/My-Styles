@@ -8,7 +8,10 @@ its docs audit to pass, its selftest where it has one to report every rule firin
 be unchanged afterwards. It then builds a project kept inside another, a client child in a folder
 of a server child, and requires the same of each gate where it lives, the server's at the root and
 the client's in its folder, because an audit that reads a project kept inside its own holds that
-project to a law it never adopted. The family workflow runs it on every change.
+project to a law it never adopted. It builds the host's child a second time as an inquiry stands
+before its first conjecture, questions alone, with no claim folder and no edition folder, checked
+out with bare line feeds, because a document that names a folder a young project lacks fails
+there and never in the template. The family workflow runs it on every change.
 """
 
 import io
@@ -46,6 +49,8 @@ UNTRACKED_CLUTTER = (".git", "node_modules", "__pycache__", ".hypothesis", "dist
 LONG_TITLE = "a-record-whose-title-runs-well-past-the-cap-of-seventy-two-characters"
 # A project kept inside another: the seat at the root, the seat kept inside it, and the folder that keeps it.
 NESTED = ("ArchtypeCore", "Helm", "web")
+# The seat whose child is built a second time, as an inquiry stands before its first conjecture.
+FRESH = "Quiver"
 
 
 def run(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -202,8 +207,32 @@ def strip_demo_inquiry(child: Path, today: str) -> None:
     architecture.write_text("\n".join(lines), encoding="utf-8")
 
 
-def build_history(child: Path, audits: tuple[str, ...] = ("scripts",)) -> None:
-    """Two commits on main, every audit arriving in the second, then a checkout with Windows line endings.
+def strip_first_conjecture(child: Path) -> None:
+    """Take the one conjecture and the editions out as well, the way an inquiry stands before its first claim.
+
+    Its question says Not yet conjectured, it has no claim folder and no edition folder, since git holds
+    no empty one and it publishes nothing yet, and neither the guide's index nor the README names a
+    claim folder the tree does not hold.
+    """
+    shutil.rmtree(child / "docs/claims")
+    shutil.rmtree(child / "edition")
+    (child / "docs/QUESTIONS.md").write_text(
+        "# The Questions\n\n"
+        "What a rehearsed inquiry is about, bounded to what this child can answer and answered when its one question is.\n\n"
+        "## The questions\n\n"
+        "### 1. What does a rehearsed inquiry ask?\n\n"
+        "- Not yet conjectured.\n",
+        encoding="utf-8",
+    )
+    agents = child / "AGENTS.md"
+    kept = [line for line in agents.read_text(encoding="utf-8", errors="replace").split("\n") if not line.startswith("| [docs/claims/]")]
+    agents.write_text("\n".join(kept), encoding="utf-8")
+    readme = child / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8", errors="replace").replace("[docs/claims/](docs/claims/)", "the claim folder"), encoding="utf-8")
+
+
+def build_history(child: Path, audits: tuple[str, ...] = ("scripts",), line_feeds: bool = False) -> None:
+    """Two commits on main, every audit arriving in the second, then a checkout with Windows line endings, or with bare line feeds where asked.
 
     The child names no remote, as a project that has not pushed anywhere does, so the audit's
     report of the workflow's unrun check is proven here. A project kept inside the child holds
@@ -218,7 +247,11 @@ def build_history(child: Path, audits: tuple[str, ...] = ("scripts",)) -> None:
     git(child, "commit", "-q", "-m", "Adopt the style, records and all, before its audit arrives")
     git(child, "add", "-A")
     git(child, "commit", "-q", "-m", "The audit arrives")
-    git(child, "config", "core.autocrlf", "true")
+    if line_feeds:
+        git(child, "config", "core.autocrlf", "false")
+        git(child, "config", "core.eol", "lf")
+    else:
+        git(child, "config", "core.autocrlf", "true")
     git(child, "rm", "-r", "-q", "--cached", ".")
     git(child, "reset", "-q", "--hard")
 
@@ -233,6 +266,20 @@ def rehearse(seat: str, audit: list[str], selftest: list[str] | None, style: str
     shape_child(child, style, pin, today)
     build_history(child)
     return gate_findings(seat, child, audit, selftest) + also_findings(seat, child)
+
+
+def rehearse_fresh(pin: str, workspace: Path) -> list[str]:
+    """Every way the gate of an inquiry before its first conjecture disagreed with the rehearsal, empty when it agreed."""
+    gates = {seat: (audit, selftest, style) for seat, audit, selftest, style in SEATS}
+    audit, selftest, style = gates[FRESH]
+    child = workspace / "fresh"
+    shutil.copytree(ROOT / FRESH, child, ignore=shutil.ignore_patterns(*UNTRACKED_CLUTTER))
+    today = datetime.now(UTC).date().isoformat()
+    strip_demo_inquiry(child, today)
+    shape_child(child, style, pin, today)
+    strip_first_conjecture(child)
+    build_history(child, line_feeds=True)
+    return gate_findings(f"{FRESH} before its first conjecture", child, audit, selftest)
 
 
 def also_findings(seat: str, child: Path) -> list[str]:
@@ -328,6 +375,10 @@ def main() -> int:
             findings.extend(seat_findings)
             verdict = "did not pass" if seat_findings else "passed"
             print(f"rehearsed {seat} as a child: its gate {verdict}")
+        fresh_findings = rehearse_fresh(pin, workspace)
+        findings.extend(fresh_findings)
+        verdict = "did not pass" if fresh_findings else "passed"
+        print(f"rehearsed {FRESH} before its first conjecture: its gate {verdict}")
         nested_findings = rehearse_nested(pin, workspace)
         findings.extend(nested_findings)
         verdict = "did not pass" if nested_findings else "passed"

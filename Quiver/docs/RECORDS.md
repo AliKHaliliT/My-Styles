@@ -8,7 +8,7 @@ Write a decision record when a choice shapes future work and its reasoning would
 
 ## Rules for claim records
 
-A claim is the inquiry's unit of knowledge: one assertion, its evidence, and the exact state of the world that produced it. Claims live in `docs/claims/`, named `NNNN-short-kebab-title.md` in their own sequence, titled by the assertion, and follow this template:
+A claim is the inquiry's unit of knowledge: one assertion, its evidence, and the exact state of the world that produced it. Claims live in a `claims/` folder under `docs/`, which arrives with the first of them, named `NNNN-short-kebab-title.md` in their own sequence, titled by the assertion, and follow this template:
 
 - `Status:` one of `Conjecture`, `Supported`, `Refuted`, `Stale`, or `Superseded by NNNN`, then `Date:`.
 - **Claim.** The assertion in plain words, and who it must convince.
