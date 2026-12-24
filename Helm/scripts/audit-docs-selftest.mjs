@@ -126,6 +126,12 @@ function expect(problems, needle, label) {
   if (!problems.some((p) => p.includes(needle))) wrong(`${label} did not raise ${JSON.stringify(needle)}`);
 }
 
+/** Fail unless exactly one line carries the needle. */
+function expectOnce(lines, needle, label) {
+  const count = lines.filter((line) => line.includes(needle)).length;
+  if (count !== 1) wrong(`${label} raised ${JSON.stringify(needle)} ${count} times, not once`);
+}
+
 /** Write a plant, creating the directories it needs. */
 function plant(rel, content) {
   const path = join(ROOT, rel);
@@ -483,6 +489,43 @@ function proveAppendedPlants() {
     ],
   );
   if (!engines) console.log("version plant skipped: package.json declares no engines floor");
+}
+
+/**
+ * A flat document under docs/ that the list of living documents does not name is held to its paths, its
+ * links, its trees, its floor claim and its form like one the list names, each finding raised once; a
+ * document the list names is not judged a second time, and a file under docs/ that is no document, or a
+ * folder named like one, is not read as one.
+ */
+function proveUnlistedDocument() {
+  const engines = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")).engines?.node?.match(/>=\s*(\d+(?:\.\d+)*)/)?.[1];
+  const claimed = engines === "18" ? "20" : "18";
+  const names = Array.from({ length: 8 }, (_, n) => `\`planted_${n}\``).join(", ");
+  const rel = "docs/PLANTED-UNLISTED.md";
+  const listed = join(ROOT, "docs/BASELINE.md");
+  const original = readFileSync(listed);
+  try {
+    plant(rel, `# Planted\n\nNames \`docs/GHOST-PLANTED.md\` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n\`\`\`text\nplanted/\n└── ghost_planted_file.ts\n\`\`\`\n\nRequires Node ${claimed}+ here.\n\nThe planted paragraph names ${names} in one breath.\n`);
+    plant("docs/PLANTED-UNLISTED.txt", "Names `docs/GHOST-TEXT-PLANTED.md` in passing.\n");
+    mkdirSync(join(ROOT, "docs/PLANTED-UNLISTED-FOLDER.md"));
+    writeFileSync(listed, Buffer.concat([original, Buffer.from("\nNames `docs/GHOST-LISTED-PLANTED.md` in passing.\n")]));
+    const lines = audit();
+    const wanted = [
+      `${rel}:3: names \`docs/GHOST-PLANTED.md\`, which does not exist`,
+      `${rel}:3: links to NOWHERE-PLANTED.md, which does not resolve`,
+      `${rel}:7: the tree names ghost_planted_file.ts, which exists nowhere in this repository`,
+      `${rel}:12: this paragraph names 8 references`,
+      "names `docs/GHOST-LISTED-PLANTED.md`, which does not exist",
+      ...(engines ? [`${rel}: claims Node ${claimed}+ while engines declares ${engines}`] : []),
+    ];
+    for (const needle of wanted) expectOnce(lines, needle, "the plant of an unlisted document");
+    if (lines.some((line) => line.includes("GHOST-TEXT-PLANTED"))) wrong("a file under docs/ that is no document was held to its paths");
+  } finally {
+    writeFileSync(listed, original);
+    unplant(rel);
+    unplant("docs/PLANTED-UNLISTED.txt");
+    rmSync(join(ROOT, "docs/PLANTED-UNLISTED-FOLDER.md"), { recursive: true, force: true });
+  }
 }
 
 // Rows the invariants proof inserts below the ledger's header, each with the finding it must raise; a row
@@ -1728,5 +1771,5 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveFilePlants, proveUnlistedDocument, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
 process.exit(close(failures, unproven));

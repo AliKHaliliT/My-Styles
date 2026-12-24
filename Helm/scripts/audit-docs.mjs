@@ -369,7 +369,16 @@ const daysSince = (date) => (Date.UTC(today.getFullYear(), today.getMonth(), tod
 const basenames = new Set();
 for (const file of walkAll(ROOT)) basenames.add(file.split(/[\\/]/).pop());
 
-for (const rel of LIVING) {
+// Every flat document under docs/ that the list of living documents does not name is a living document all the
+// same, enumerated so that one added there is held without being listed.
+const UNLISTED = existsSync(resolve(ROOT, "docs"))
+  ? readdirSync(resolve(ROOT, "docs"))
+      .filter((entry) => entry.endsWith(".md") && statSync(resolve(ROOT, "docs", entry)).isFile() && !LIVING.includes(`docs/${entry}`))
+      .sort()
+      .map((entry) => `docs/${entry}`)
+  : [];
+
+for (const rel of [...LIVING, ...UNLISTED]) {
   const doc = resolve(ROOT, rel);
   if (!existsSync(doc)) continue;
   const text = readFileSync(doc, "utf-8");
@@ -544,17 +553,6 @@ if (existsSync(docsDir)) {
     }
     if (entry.replace(/-/g, "").replace(/\.md$/, "") !== entry.replace(/-/g, "").replace(/\.md$/, "").toUpperCase()) {
       problems.push(`docs/${entry}: organic documents are UPPERCASE markdown`);
-    }
-    if (!LIVING.includes(`docs/${entry}`) && !UNBUDGETED.has(`docs/${entry}`)) {
-      const words = proseWords(readFileSync(full, "utf-8"));
-      if (words > BUDGET_WORDS) {
-        problems.push(`docs/${entry}: ${words} words of prose against the ${BUDGET_WORDS}-word budget; split by fission`);
-      }
-    }
-    if (!LIVING.includes(`docs/${entry}`)) {
-      const organic = readFileSync(full, "utf-8");
-      checkRecordCitations(`docs/${entry}`, full, organic);
-      adviseDenseParagraphs(`docs/${entry}`, organic);
     }
   }
   for (const folderName of NUMBERED_RECORD_FOLDERS) {
@@ -1479,7 +1477,7 @@ const pkg = join(ROOT, "package.json");
 if (existsSync(pkg)) {
   const floor = JSON.parse(readFileSync(pkg, "utf-8")).engines?.node?.match(/>=\s*(\d+(?:\.\d+)*)/)?.[1];
   if (floor) {
-    for (const rel of LIVING) {
+    for (const rel of [...LIVING, ...UNLISTED]) {
       const path = join(ROOT, rel);
       if (!existsSync(path)) continue;
       const text = readFileSync(path, "utf-8");

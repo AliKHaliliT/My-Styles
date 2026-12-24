@@ -998,11 +998,14 @@ def advise_dense_paragraphs(advice: list[str], rel: str, text: str) -> None:
             )
 
 
+def unlisted_documents() -> list[str]:
+    """Every flat document under docs/ that the list of living documents does not name, a living document all the same, enumerated so that one added there is held without being listed."""
+    return [f"docs/{f.name}" for f in sorted((ROOT / "docs").glob("*.md")) if f"docs/{f.name}" not in LIVING]
+
+
 def advise_forms(advice: list[str]) -> None:
     """The form advisory over every living document, the spine and the flat documents under docs/."""
-    docs = ROOT / "docs"
-    rels = list(LIVING) + [f"docs/{f.name}" for f in sorted(docs.glob("*.md")) if docs.is_dir() and f"docs/{f.name}" not in LIVING]
-    for rel in rels:
+    for rel in [*LIVING, *unlisted_documents()]:
         path = ROOT / rel
         if path.exists():
             advise_dense_paragraphs(advice, rel, path.read_text(encoding="utf-8", errors="replace"))
@@ -1146,6 +1149,14 @@ def check_documents(problems: list[str]) -> None:
         check_tree_diagrams(problems, rel, text, basenames)
         check_links(problems, rel, doc, text)
         check_record_citations(problems, rel, doc, text)
+    # A flat document under docs/ that the list does not name is a living document as well. Its budget and its
+    # citations are held where the docs folder is walked, and its paths, its trees and its links are held here.
+    for rel in unlisted_documents():
+        doc = ROOT / rel
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        check_backticked_claims(problems, rel, text, declared)
+        check_tree_diagrams(problems, rel, text, basenames)
+        check_links(problems, rel, doc, text)
     check_state(problems, today)
 
 
@@ -1932,7 +1943,7 @@ def check_version_story(problems: list[str]) -> None:
     declared = declared_python()
     if declared is None:
         return
-    for rel in LIVING:
+    for rel in [*LIVING, *unlisted_documents()]:
         path = ROOT / rel
         if not path.exists():
             continue
@@ -2154,6 +2165,14 @@ def expect(problems: list[str], needle: str, label: str) -> int:
     return wrong(f"{label} did not raise {needle!r}")
 
 
+def expect_once(lines: list[str], needle: str, label: str) -> int:
+    """Zero when exactly one line carries the needle, else one reported failure."""
+    count = sum(needle in line for line in lines)
+    if count == 1:
+        return 0
+    return wrong(f"{label} raised {needle!r} {count} times, not once")
+
+
 class NotPlanted(Exception):
     """A git write a proof stands on was refused, so the proof has judged nothing; it carries the call, git's exit status and git's own words."""
 
@@ -2279,6 +2298,48 @@ def prove_append_plants() -> int:
         finally:
             target.write_bytes(original)
     return failures
+
+
+@judged_by(check_documents, check_version_story, advise_forms)
+def prove_unlisted_document() -> int:
+    """A flat document under docs/ that the list of living documents does not name is held to its paths, its links, its trees, its floor claim and its form like one the list names, each finding raised once; a document the list names is not judged a second time, and a file under docs/ that is no document is not read as one."""
+    declared = declared_python()
+    listed = ROOT / "docs/BASELINE.md"
+    if not listed.exists():
+        print("unlisted document plant skipped: no docs/BASELINE.md in this tree")
+        return 0
+    claimed = "3.11" if declared != "3.11" else "3.12"
+    names = ", ".join(f"`planted_{n}`" for n in range(DENSE_PARAGRAPH))
+    rel = "docs/PLANTED-UNLISTED.md"
+    stray = ROOT / "docs/PLANTED-UNLISTED.txt"
+    original = listed.read_bytes()
+    try:
+        (ROOT / rel).write_text(
+            "# Planted\n\nNames `docs/GHOST-PLANTED.md` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n"
+            "```text\nplanted/\n└── ghost_planted_file.py\n```\n\n"
+            f"Requires Python {claimed}+ here.\n\nThe planted paragraph names {names} in one breath.\n",
+            encoding="utf-8",
+        )
+        stray.write_text("Names `docs/GHOST-TEXT-PLANTED.md` in passing.\n", encoding="utf-8")
+        listed.write_bytes(original + b"\nNames `docs/GHOST-LISTED-PLANTED.md` in passing.\n")
+        problems, advice, _ = run()
+        wanted = [
+            f"{rel}:3: names `docs/GHOST-PLANTED.md`, which does not exist",
+            f"{rel}:3: links to NOWHERE-PLANTED.md, which does not resolve",
+            f"{rel}:7: the tree names ghost_planted_file.py, which exists nowhere in this repository",
+            f"{rel}:12: this paragraph names {DENSE_PARAGRAPH} references",
+            "names `docs/GHOST-LISTED-PLANTED.md`, which does not exist",
+        ]
+        if declared is not None:
+            wanted.append(f"{rel}: claims Python {claimed}+ while the tree declares {declared}")
+        failures = sum(expect_once(problems + advice, needle, "the plant of an unlisted document") for needle in wanted)
+        if any("GHOST-TEXT-PLANTED" in line for line in problems):
+            failures += wrong("a file under docs/ that is no document was held to its paths")
+        return failures
+    finally:
+        listed.write_bytes(original)
+        stray.unlink(missing_ok=True)
+        (ROOT / rel).unlink(missing_ok=True)
 
 
 # Rows the invariants proof inserts below the ledger's header, each with the finding it must raise; a
@@ -4054,6 +4115,7 @@ def selftest() -> int:
         prove_named_checks,
         prove_file_plants,
         prove_append_plants,
+        prove_unlisted_document,
         prove_invariant_plants,
         prove_tracked_plants,
         prove_owned_citation_line,
