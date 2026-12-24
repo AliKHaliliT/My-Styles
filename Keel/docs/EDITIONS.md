@@ -19,7 +19,7 @@ Nothing sits between the snapshot and the hand-made tier, because the workshop c
 
 ## What a tier withholds
 
-From the hand-made tier down, an edition holds the product and nothing of the workshop. Withheld are the guide and the state file, the whole of `docs/`, the audits and the edition tool, the word list the spelling advisory reads, the workflow that runs the style's gate, and the `edition/` folder itself. A project withholds more by naming paths in `edition/withheld.txt`, one to a line, a folder by its trailing slash. A command the manifest keeps for a withheld tool leaves with the tool, since a script whose file stays in the workshop is a command that fails.
+From the hand-made tier down, an edition holds the product and nothing of the workshop. Withheld are the guide and the state file, the whole of `docs/`, the audits and the edition tool, the word list the spelling advisory reads, the workflow that runs the style's gate, and the `edition/` folder itself. A project withholds more by naming paths in a `withheld.txt` file kept in the edition folder, one to a line, a folder by its trailing slash. A command the manifest keeps for a withheld tool leaves with the tool, since a script whose file stays in the workshop is a command that fails.
 
 The code leaves as it is written. At the hand-made tier no source file differs from its commit by a byte, its comments and docstrings included. Only Markdown is rewritten, the README above all, and in three ways. The Conventions section is cut, since it points at documents the edition withholds. A drawn tree loses the lines for withheld paths and has its branches redrawn around them. A link into a withheld path is turned back into its words, and an image the edition cannot show refuses the cut, since nothing stands in for a picture.
 
@@ -43,7 +43,7 @@ A project kept inside another, an arrow in an inquiry or a client beside its ser
 
 ## The edition folder
 
-`edition/` holds what a project's editions need beyond the style's own rules, and exists only while it holds something. `edition/withheld.txt` is the project's own list of withheld paths. `edition/overlay/` holds the files the public receives in another form than the workshop keeps, each at the path it replaces, and is laid over the hand-made tier alone. The style ships one such file, a plain workflow that runs the product's own checks in place of the gate, and the docs audit holds its actions to the pins it holds every workflow to. A nested project leaves its workflow behind, since a workflow is read at a repository's root and nowhere else.
+`edition/` holds what a project's editions need beyond the style's own rules, and exists only while it holds something, a list, an overlay or both. Its `withheld.txt` file is the project's own list of withheld paths. Its `overlay/` folder holds the files the public receives in another form than the workshop keeps, each at the path it replaces, and is laid over the hand-made tier alone. The style ships one such file, a plain workflow that runs the product's own checks in place of the gate, and the docs audit holds its actions to the pins it holds every workflow to. A nested project leaves its workflow behind, since a workflow is read at a repository's root and nowhere else.
 
 ## What the tool proves, and what stays with review
 

@@ -4558,6 +4558,31 @@ def prove_returned_ignore() -> int:
         claim.unlink(missing_ok=True)
 
 
+def prove_edition_halves() -> int:
+    """The editions document, carried into a tree that holds the overlay alone and into one that holds the withheld list alone, names no path either tree lacks, while a path planted into it that both lack is reported."""
+    document = ROOT / "docs/EDITIONS.md"
+    if not document.exists():
+        print("edition halves plant skipped: no docs/EDITIONS.md in this tree")
+        return 0
+    failures = 0
+    ghost = "`edition/planted-ghost.txt`"
+    with tempfile.TemporaryDirectory() as scratch:
+        for shape, kept in (("the overlay alone", "edition/overlay/.github/workflows/ci.yml"), ("the withheld list alone", "edition/withheld.txt")):
+            root = Path(scratch) / shape.replace(" ", "-")
+            (root / kept).parent.mkdir(parents=True)
+            (root / kept).write_bytes(b"")
+            (root / "docs").mkdir()
+            (root / "docs/EDITIONS.md").write_bytes(document.read_bytes() + f"\nNames {ghost} in passing.\n".encode())
+            problems: list[str] = []
+            check_references(problems, root)
+            lacked = [p for p in problems if p.startswith("docs/EDITIONS.md:") and "which does not exist" in p]
+            if not any(ghost in p for p in lacked):
+                failures += broken(f"in a tree that holds {shape}, a path the tree lacks was planted in the editions document and not reported")
+            if any(ghost not in p for p in lacked):
+                failures += broken(f"in a tree that holds {shape}, the editions document names what the tree lacks: {[p for p in lacked if ghost not in p]}")
+    return failures
+
+
 def prove_manifest_edit() -> int:
     """An edit to an arrow manifest's own words passes, because a manifest is a living document and never a record."""
     manifests = sorted((ROOT / "docs/arrows").glob("*.md")) if (ROOT / "docs/arrows").exists() else []
@@ -5855,6 +5880,7 @@ def selftest() -> int:
         prove_link_repair,
         prove_ignored_path,
         prove_returned_ignore,
+        prove_edition_halves,
         prove_record_link_plant,
         prove_state_plants,
         prove_state_points,
