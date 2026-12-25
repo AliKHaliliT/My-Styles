@@ -4767,6 +4767,23 @@ def prove_queue_firing() -> int:
 
 # The environment of a machine whose own text encoding carries no more than ASCII, with the interpreter told not
 # to rescue it, and a hyphen no single-byte encoding of the West holds, written by its number so this file stays plain.
+def prove_folder_named_as_file() -> int:
+    """A folder under docs/ named like a markdown file, among the flat documents or among the records, is named by a copy of this audit in a tree of the proof's own making, and the audit ends there with a verdict, where a check that opened the folder as a file would end the run with a trace."""
+    planted = ("docs/PLANTED-FOLDER.md", "docs/decisions/0001-planted-folder.md")
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        for rel in planted:
+            (root / rel).mkdir(parents=True)
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    failures = sum(expect_finding(done.stdout.splitlines(), f"{rel}/: is a folder named like a markdown file", "a folder named like a markdown file") for rel in planted)
+    if done.returncode != 1 or "Traceback" in done.stderr or "2 problem(s)" not in done.stdout:
+        failures += broken(f"over two folders named like markdown files the audit ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return failures
+
+
 PLAIN_LOCALE = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C", "LANG": "C"}
 OUTSIDE = "\u2010"
 
@@ -5911,6 +5928,7 @@ def selftest() -> int:
         prove_queue_age,
         prove_alignment,
         prove_plain_locale,
+        prove_folder_named_as_file,
         prove_template_copy,
         prove_disposition,
         prove_anchors,
@@ -5934,6 +5952,15 @@ def selftest() -> int:
     return close(failures, unproven)
 
 
+def folders_named_as_files() -> list[str]:
+    """One finding for each folder under docs/ whose name ends like a markdown file's, which a check that reads the documents there would try to open as a file, ending the run with a trace."""
+    return [
+        f"{path.relative_to(ROOT).as_posix()}/: is a folder named like a markdown file, and under docs/ such a name is a file's; the audit stopped here and judged nothing else, so rename the folder or remove it and run the audit again"
+        for path in sorted((ROOT / "docs").rglob("*.md"))
+        if path.is_dir()
+    ]
+
+
 def speak_utf8() -> None:
     """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
     for stream in (sys.stdout, sys.stderr):
@@ -5944,6 +5971,11 @@ def speak_utf8() -> None:
 def main() -> int:
     """Audit the tree, or prove the audit."""
     speak_utf8()
+    named = folders_named_as_files()
+    if named:
+        print("\n".join(named))
+        print(f"\n{len(named)} problem(s).")
+        return 1
     if "--selftest" in sys.argv:
         return selftest()
     with run_memory():

@@ -2758,6 +2758,23 @@ def prove_plain_locale() -> int:
     return failures
 
 
+def prove_folder_named_as_file() -> int:
+    """A folder under docs/ named like a markdown file, among the flat documents or among the records, is named by a copy of this audit in a tree of the proof's own making, and the audit ends there with a verdict, where a check that opened the folder as a file would end the run with a trace."""
+    planted = ("docs/PLANTED-FOLDER.md", "docs/decisions/0001-planted-folder.md")
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        for rel in planted:
+            (root / rel).mkdir(parents=True)
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
+    failures = sum(expect(done.stdout.splitlines(), f"{rel}/: is a folder named like a markdown file", "a folder named like a markdown file") for rel in planted)
+    if done.returncode != 1 or "Traceback" in done.stderr or "2 problem(s)" not in done.stdout:
+        failures += wrong(f"over two folders named like markdown files the audit ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return failures
+
+
 # The alignment proof's repository holds its projects each in a folder, with a copy of this audit, an edition tool, a
 # guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
 # file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
@@ -4154,6 +4171,7 @@ def selftest() -> int:
         prove_queue_age,
         prove_alignment,
         prove_plain_locale,
+        prove_folder_named_as_file,
         prove_upstream_plants,
         prove_docstring_plants,
         prove_layout_plants,
@@ -4195,6 +4213,15 @@ def selftest() -> int:
     return close(failures, unproven)
 
 
+def folders_named_as_files() -> list[str]:
+    """One finding for each folder under docs/ whose name ends like a markdown file's, which a check that reads the documents there would try to open as a file, ending the run with a trace."""
+    return [
+        f"{path.relative_to(ROOT).as_posix()}/: is a folder named like a markdown file, and under docs/ such a name is a file's; the audit stopped here and judged nothing else, so rename the folder or remove it and run the audit again"
+        for path in sorted((ROOT / "docs").rglob("*.md"))
+        if path.is_dir()
+    ]
+
+
 def speak_utf8() -> None:
     """Make what this run prints UTF-8 whatever the machine's own encoding, so a line that quotes the tree is never one the console cannot carry."""
     for stream in (sys.stdout, sys.stderr):
@@ -4205,6 +4232,11 @@ def speak_utf8() -> None:
 def main() -> int:
     """Run every check and report each disagreement between the tree and its conventions, or prove the checks."""
     speak_utf8()
+    named = folders_named_as_files()
+    if named:
+        print("\n".join(named))
+        print(f"\n{len(named)} problem(s). The tree disagrees with its own conventions.")
+        return 1
     if "--selftest" in sys.argv:
         return selftest()
     with run_memory():
