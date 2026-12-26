@@ -107,6 +107,8 @@ Six rules hold however broad the suite is. Suites live in `tests/`, mirroring th
 
 The suites are characterization tests pinning the seams: the translators (pure), the query hooks (against the mock backend), the HTTP client's failure modes (a refusal in each envelope it reads, a broken wire contract, a body that is not JSON), the auth store, the schedule-arrival form end to end and once in flight (its answer held on a promise the case resolves, never on a clock), and the vessel detail page mounted at an address, so it reads its id the way the app's router hands it over. `tests/setup.ts` starts the node mock server, resets the pretend database between cases, and clears the token provider and storage so no test inherits another's session.
 
+The workflow runs the suite as one job a share, beside the check job, through the test runner's own `--shard`, and its list holds one share here. A project adds a share while its slowest test job still outlasts its check job, and no further, because past that point the check job sets the run's length and another share buys only its own setup; the times are read from the project's own runs, and the record of the change states them.
+
 ## Exemplars
 
 The map says where things live; these files say how they read. An artifact of a kind listed here is cut from its exemplar and rewritten, never written fresh from the rule, because the rule names what must exist and only these bytes carry the dialect. The demo's named incompleteness bounds what the exemplars cover, not how closely they are followed.

@@ -33,6 +33,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Install: `npm install` (Node 24+; also regenerates the untracked msw worker in `public/`)
 - Run the offline demo: `npm run dev` (sign in with username "harbormaster", password "saltmere")
 - Test: `npm test`
+- Test one share: `npm test -- --shard=2/3` (the second of three shares of the suite's files; the test runner cuts them so that together they hold every file once, so every case runs in exactly one share; each of the workflow's test jobs runs one share, and the map's testing section says when a project adds one)
 - Lint: `npm run lint` (ESLint holds the layer rule and the function-shape limits; never auto-fix `jsdoc/require-jsdoc`; its generated stubs come out mangled, so doc comments are written by hand)
 - Type-check: `npm run typecheck` (it runs `tsc -b`, because the root tsconfig is solution-style and a plain `tsc --noEmit` would check nothing)
 - Docs: `npm run docs` (the living documents against the tree and the calendar)

@@ -34,6 +34,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Install: `pip install -r requirements.txt` (Python 3.14+; add the tooling with `pip install -r requirements-dev.txt`)
 - Run: `uvicorn main:app --reload`
 - Test: `pytest`
+- Test one share: `pytest --share 2/3` (the second of three shares of the suite's files; the shares together hold every file once, so every case runs in exactly one share; each of the workflow's test jobs runs one share, and the map's testing section says when a project adds one)
 - Lint: `ruff check . && lint-imports` (ruff checks style, docstring presence, and the function-shape limits; import-linter checks the Dependency Rule)
 - Type-check: `mypy app main.py db scripts tests`
 - Docs: `python scripts/audit_docs.py` (the living documents against the tree and the calendar)
