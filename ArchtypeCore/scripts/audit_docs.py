@@ -2775,6 +2775,21 @@ def prove_folder_named_as_file() -> int:
     return failures
 
 
+def prove_red_exit() -> int:
+    """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
+    failures = expect(done.stdout.splitlines(), "no app/ or src/ package tree exists", "a folder that holds no package tree")
+    failures += expect(done.stdout.splitlines(), "check_state did not run: STATE.md is absent from this tree", "a folder that holds no state file")
+    if done.returncode != 1 or "Traceback" in done.stderr or "problem(s). The tree disagrees with its own conventions." not in done.stdout:
+        failures += wrong(f"over a folder that holds nothing but the audit, the run ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return failures
+
+
 # The alignment proof's repository holds its projects each in a folder, with a copy of this audit, an edition tool, a
 # guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
 # file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
@@ -4172,6 +4187,7 @@ def selftest() -> int:
         prove_alignment,
         prove_plain_locale,
         prove_folder_named_as_file,
+        prove_red_exit,
         prove_upstream_plants,
         prove_docstring_plants,
         prove_layout_plants,

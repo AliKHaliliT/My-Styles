@@ -677,14 +677,28 @@ def prove_unrun(project: Path, legal: str) -> int:
     return failures
 
 
+def prove_red_exit() -> int:
+    """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
+    with tempfile.TemporaryDirectory(prefix="design-audit-", ignore_cleanup_errors=True) as scratch:
+        home = Path(scratch) / "scripts" / Path(__file__).name
+        home.parent.mkdir()
+        home.write_bytes(Path(__file__).read_bytes())
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, str(home)], cwd=scratch, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
+    if done.returncode == 1 and "Traceback" not in done.stderr and "brief.toml: missing" in done.stdout and "check_releases did not run" in done.stdout and "problem(s). The design's ledgers disagree with the six rules." in done.stdout:
+        return 0
+    print(f"WRONG: over a folder that holds nothing but the audit, the run ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return 1
+
+
 def selftest() -> int:
-    """Prove each rule fires against a planted defect in a project of the selftest's own making, and stays silent on the legal project."""
+    """Prove each rule fires against a planted defect in a project of the selftest's own making, stays silent on the legal project, and ends a run that finds something with a failing status."""
     plants: list[tuple[str | None, tuple[Step, ...]]] = [(None, ()), *brief_plants(), *tree_plants(), *ledger_plants(), *record_plants()]
     with tempfile.TemporaryDirectory(prefix="design-audit-", ignore_cleanup_errors=True) as scratch:
         project = Path(scratch) / "project"
         project.mkdir()
         legal = scratch_project(project)
-        failures = sum(prove(project, legal, needle, steps) for needle, steps in plants) + prove_unrun(project, legal)
+        failures = sum(prove(project, legal, needle, steps) for needle, steps in plants) + prove_unrun(project, legal) + prove_red_exit()
     if failures:
         print(f"{failures} rule(s) do not work")
         return 1

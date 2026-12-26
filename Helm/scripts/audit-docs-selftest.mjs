@@ -1755,6 +1755,23 @@ function proveExitStatus() {
   if (last[0] !== 1 || !last[1].startsWith("STILL PLANTED: planted words\n")) wrong(`a plant git still holds closed as ${JSON.stringify(last)}`);
 }
 
+/** A copy of the audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run. */
+function proveRedExit() {
+  const tree = mkdtempSync(join(tmpdir(), "planted-bare-"));
+  try {
+    mkdirSync(join(tree, "scripts"));
+    writeFileSync(join(tree, "scripts", "audit-docs.mjs"), readFileSync(AUDIT));
+    const done = spawnSync(process.execPath, [join(tree, "scripts", "audit-docs.mjs")], { cwd: tree, encoding: "utf-8", env: fixtureEnv() });
+    expect(`${done.stdout}`.split("\n"), ".gitignore: a second working tree's directory is ignored before it is created", "a folder that holds no ignore file");
+    expect(`${done.stdout}`.split("\n"), "the STATE check did not run: STATE.md is absent from this tree", "a folder that holds no state file");
+    if (done.status !== 1 || !`${done.stdout}`.includes("problem(s). The tree disagrees with its own conventions.")) {
+      wrong(`over a folder that holds nothing but the audit, the run ended with status ${done.status} and said ${JSON.stringify(`${done.stderr || done.stdout}`.trim().slice(-160))}`);
+    }
+  } finally {
+    rmSync(tree, { recursive: true, force: true });
+  }
+}
+
 /** A repository naming no remote reports the workflow as not run; the rehearsal's child is where this fires. */
 function proveNoRemoteReport() {
   if (git("remote").trim() !== "") {
@@ -1792,7 +1809,7 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveUnrunProofs, proveFilePlants, proveUnlistedDocument, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex]);
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveUnrunProofs, proveFilePlants, proveUnlistedDocument, proveTrackedPlants, proveRecordDashes, proveDeclaredDashes, proveForeignBytes, proveNestedProject, proveWorkflowNames, proveOverlayGuide, proveAppendedPlants, proveInvariantPlants, proveStatePlants, proveStatePoints, proveQueueAge, proveAlignment, proveUpstreamPlants, provePalettePlant, proveCitationPlant, proveDensePlant, proveVocabularyPlant, proveSpliceAdvice, proveActionPins, proveApprovalPlant, proveSpellingPlant, proveUntrackedSpelling, proveSpellingReach, proveSpellingRuns, proveIgnoredTerm, proveLandedChoice, proveImmutability, proveBulletEdit, proveLinkRepair, proveIgnoredPath, proveReturnedIgnore, proveIgnoredLink, proveRecordLinkPlant, proveAnchors, proveTemplateCopy, proveDisposition, proveIgnorePlant, proveStaleBranch, proveRefusedBranch, proveNoRemoteReport, proveUnrunReport, proveOwnedCitationLine, proveRefusedIndex, proveRedExit]);
 // A proof this file defines and nothing runs proves nothing and says nothing, so each one is named here and
 // counted with the rules that did not fire.
 for (const name of unrunProofs(readFileSync(fileURLToPath(import.meta.url), "utf-8"))) wrong(`${name} is defined and nothing runs it; a proof stands on the selftest's list or is called by a proof that stands on it`);

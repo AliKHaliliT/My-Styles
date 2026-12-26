@@ -28,6 +28,7 @@ import io
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -271,9 +272,23 @@ def prove_splice_advice() -> int:
         record.unlink()
 
 
+def prove_red_exit() -> int:
+    """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
+    with tempfile.TemporaryDirectory() as scratch:
+        home = Path(scratch) / "scripts" / Path(__file__).name
+        home.parent.mkdir()
+        home.write_bytes(Path(__file__).read_bytes())
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, str(home)], cwd=scratch, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if done.returncode == 1 and "Traceback" not in done.stderr and f"{INDEX_REL} is missing" in done.stdout and "problem(s). The index of shared names does not match the findings." in done.stdout:
+        return 0
+    print(f"WRONG: over a folder that holds nothing but the audit, the run ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return 1
+
+
 def selftest() -> int:
-    """Every check fires on a planted defect and stays silent on a sound index."""
-    failures = prove_reader() + prove_splice_advice()
+    """Every check fires on a planted defect and stays silent on a sound index, and a run that finds something ends with a failing status."""
+    failures = prove_reader() + prove_splice_advice() + prove_red_exit()
     shared = shared_names(TREASURY)
     if len(shared) < 2:
         print("WRONG: fewer than two shared names in the treasury; the plants need two rows")

@@ -51,6 +51,7 @@ import hashlib
 import io
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -689,9 +690,39 @@ def prove_fields() -> int:
     return failures
 
 
+def prove_red_exit() -> int:
+    """A copy of this audit over a folder of the proof's own making names what each of its seven checks finds there and ends with a failing status, which is all a workflow reads of a run."""
+    tree_name, tree_original, tree_copy = CARRIED_TREES[0]
+    needles = (
+        f"{BLOCKS[0][0]}: {BLOCKS[0][1][0]} is missing",
+        f"carried {CARRIES[0][0]}: {CARRIES[0][1]} is missing",
+        f"carried {tree_name}: {tree_copy}/0001-planted.md is missing",
+        "actions/checkout@v4 is pinned by a name that can move",
+        "README.md: the family has no landing page",
+        f"{next(tool for tool in TOOLS if Path(tool).name != Path(__file__).name)}: named as a tool of the family, and missing",
+        f"{FIELD_LIST}: missing",
+    )
+    planted = {
+        f"scripts/{Path(__file__).name}": Path(__file__).read_bytes(),
+        f"{tree_original}/0001-planted.md": b"# 0001. Planted\n",
+        ".github/workflows/planted.yml": b"jobs:\n  planted:\n    steps:\n      - uses: actions/checkout@v4\n",
+    }
+    with tempfile.TemporaryDirectory() as scratch:
+        for rel, data in planted.items():
+            (Path(scratch) / rel).parent.mkdir(parents=True, exist_ok=True)
+            (Path(scratch) / rel).write_bytes(data)
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, f"scripts/{Path(__file__).name}"], cwd=scratch, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    missed = [needle for needle in needles if needle not in done.stdout]
+    if done.returncode == 1 and "Traceback" not in done.stderr and not missed and "problem(s). The family's shared law has drifted." in done.stdout:
+        return 0
+    print(f"WRONG: over a folder of the proof's own making, the run ended with status {done.returncode}, did not say {missed} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return 1
+
+
 def selftest() -> int:
-    """The pin rule, the landing rule, the tool rule and the field rule fire on each planted defect."""
-    failures = prove_action_pins() + prove_landing() + prove_tools() + prove_fields()
+    """The pin rule, the landing rule, the tool rule and the field rule fire on each planted defect, and a run that finds something ends with a failing status."""
+    failures = prove_action_pins() + prove_landing() + prove_tools() + prove_fields() + prove_red_exit()
     if failures:
         print(f"{failures} rule(s) did not fire.")
         return 1
