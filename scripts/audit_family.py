@@ -20,7 +20,9 @@ to later revisions of the style is the child owner's own refactoring choice.
 
 Anchors cut a block from its file: text from the start anchor (inclusive) to
 the end anchor (exclusive), or the whole file when both anchors are None. A
-block passes when every copy is byte-identical.
+block passes when every copy is one text, whatever ends its lines. Run with
+--selftest to see both duties fire on copies planted in a folder of the
+proof's own making.
 
 The third duty is the root's own workflow, which no seat's audit reads: every
 action it uses from another repository is pinned to a commit with its version
@@ -54,11 +56,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-BLOCKS = [
+# A shared block is its name, the files that carry it and the anchors that bound it. A carried block is its name,
+# the original, the copy and the anchors. A carried folder is its name, the original folder and the copy's.
+type Block = tuple[str, list[str], str | None, str | None]
+type Carry = tuple[str, str, str, str | None, str | None]
+type CarriedTree = tuple[str, str, str]
+
+BLOCKS: list[Block] = [
     (
         "the delivery gate",
         ["ArchtypeCore/docs/GATE.md", "Keel/docs/GATE.md", "Helm/docs/GATE.md", "Loft/docs/GATE.md"],
@@ -144,7 +154,7 @@ BLOCKS = [
 # having moved above it, and the rule, gate, adoption and reporting documents
 # travel whole. The original is canonical; a divergence is fixed by rewriting
 # the copy, never the original.
-CARRIES = [
+CARRIES: list[Carry] = [
     (
         "agent guide shared tail",
         "Keel/AGENTS.md",
@@ -290,7 +300,7 @@ CARRIES = [
 # Inherited record folders: the copy is the original folder whole, every record
 # byte-identical and nothing else beside them, because an arrow's own decisions
 # live in its own decisions folder from 0001 and never mix with the style's.
-CARRIED_TREES = [
+CARRIED_TREES: list[CarriedTree] = [
     (
         "decision records",
         "Keel/docs/decisions",
@@ -306,12 +316,12 @@ def cut(text: str, start: str | None, end: str | None) -> str:
     return text[begin:stop]
 
 
-def check_blocks(problems: list[str]) -> None:
+def check_blocks(problems: list[str], root: Path, blocks: list[Block]) -> None:
     """Every copy of every shared block is one text."""
-    for name, files, start, end in BLOCKS:
+    for name, files, start, end in blocks:
         digests: dict[str, list[str]] = {}
         for rel in files:
-            path = ROOT / rel
+            path = root / rel
             try:
                 block = cut(path.read_text(encoding="utf-8", errors="replace"), start, end)
             except FileNotFoundError:
@@ -327,12 +337,12 @@ def check_blocks(problems: list[str]) -> None:
             problems.append(f"{name}: the copies diverge ({copies}); align them, they are one law")
 
 
-def check_carries(problems: list[str]) -> None:
+def check_carries(problems: list[str], root: Path, carries: list[Carry]) -> None:
     """Every block an arrow carries from its style matches the original."""
-    for name, original, copy, start, end in CARRIES:
+    for name, original, copy, start, end in carries:
         texts: dict[str, str] = {}
         for rel in (original, copy):
-            path = ROOT / rel
+            path = root / rel
             try:
                 texts[rel] = cut(path.read_text(encoding="utf-8", errors="replace"), start, end).replace("\r\n", "\n")
             except FileNotFoundError:
@@ -346,11 +356,11 @@ def check_carries(problems: list[str]) -> None:
             )
 
 
-def check_carried_trees(problems: list[str]) -> None:
+def check_carried_trees(problems: list[str], root: Path, trees: list[CarriedTree]) -> None:
     """Every inherited folder is the original folder whole, record for record, and nothing more."""
-    for name, original_dir, copy_dir in CARRIED_TREES:
-        for path in sorted((ROOT / original_dir).glob("*.md")):
-            twin = ROOT / copy_dir / path.name
+    for name, original_dir, copy_dir in trees:
+        for path in sorted((root / original_dir).glob("*.md")):
+            twin = root / copy_dir / path.name
             if not twin.exists():
                 problems.append(
                     f"carried {name}: {copy_dir}/{path.name} is missing;"
@@ -363,13 +373,114 @@ def check_carried_trees(problems: list[str]) -> None:
                     f"carried {name}: {copy_dir}/{path.name} does not match its original;"
                     " an inherited record is immutable in the copy"
                 )
-        originals = {p.name for p in (ROOT / original_dir).glob("*.md")}
-        for extra in sorted((ROOT / copy_dir).glob("*.md")):
+        originals = {p.name for p in (root / original_dir).glob("*.md")}
+        for extra in sorted((root / copy_dir).glob("*.md")):
             if extra.name not in originals:
                 problems.append(
                     f"carried {name}: {copy_dir}/{extra.name} is not a record of {original_dir};"
                     " the inherited folder is the original whole, and the copy's own records live in its decisions folder"
                 )
+
+
+# A plant is the files a folder holds and the one finding they raise, or none where the plant is sound. A judge is a
+# check held to one row, which the proof writes itself, so no row of the tables above has to stand in for the rule.
+type Plant = tuple[dict[str, str], str | None]
+type Judge = Callable[[list[str], Path], None]
+
+
+def raised(files: dict[str, str], judge: Judge) -> list[str]:
+    """What a judge finds in a folder of the proof's own making that holds the files given, each with the line endings it was written with."""
+    with tempfile.TemporaryDirectory() as scratch:
+        for rel, content in files.items():
+            (Path(scratch) / rel).parent.mkdir(parents=True, exist_ok=True)
+            (Path(scratch) / rel).write_bytes(content.encode())
+        problems: list[str] = []
+        judge(problems, Path(scratch))
+    return problems
+
+
+def misjudged(plants: list[Plant], judge: Judge) -> int:
+    """How many plants a judge read wrongly, which is a sound plant that raised anything or a defect that raised anything but its one finding."""
+    failures = 0
+    for files, needle in plants:
+        problems = raised(files, judge)
+        if (needle is None and problems) or (needle is not None and (len(problems) != 1 or needle not in problems[0])):
+            print(f"WRONG: the plant {sorted(files)} was to raise {needle!r} and raised {problems[:3]}")
+            failures += 1
+    return failures
+
+
+def prove_blocks() -> int:
+    """Copies that agree inside their anchors raise nothing, whatever stands outside the anchors and whatever ends their lines, and a copy that differs inside them, a copy that is missing and a copy without an anchor each raise their finding. A block with no start anchor opens at its file's first character, and a block with no end anchor closes at its last."""
+    law = "A preface of one's own.\n\n## Start\n\nThe law.\n\n## End\n\nA close of one's own.\n"
+    other = law.replace("one's own", "another's own").replace("\n", "\r\n")
+    copies = ["one/LAW.md", "two/LAW.md", "three/LAW.md"]
+    same = dict.fromkeys(copies, law)
+    diverged = "the copies diverge (one/LAW.md, two/LAW.md; three/LAW.md)"
+    unbounded = "two/LAW.md lacks the anchor that bounds this block"
+    shapes: list[tuple[str, str | None, str | None, list[Plant]]] = [
+        ("a block between two anchors", "## Start", "## End", [
+            ({**same, "two/LAW.md": other}, None),
+            ({**same, "two/LAW.md": other, "three/LAW.md": law.replace("The law.", "The law, bent.")}, diverged),
+            ({"one/LAW.md": law, "three/LAW.md": law}, "two/LAW.md is missing"),
+            ({**same, "two/LAW.md": law.replace("## Start", "## Begin")}, unbounded),
+            ({**same, "two/LAW.md": law.replace("## End", "## Close")}, unbounded),
+        ]),
+        ("a block that opens its file", None, "## End", [
+            ({**same, "two/LAW.md": law.replace("A close of one's own.", "A close of another's own.")}, None),
+            ({**same, "three/LAW.md": "B" + law[1:]}, diverged),
+        ]),
+        ("a block that closes its file", "## Start", None, [
+            ({**same, "two/LAW.md": law.replace("A preface of one's own.", "A preface of another's own.")}, None),
+            ({**same, "three/LAW.md": law[:-1] + "!"}, diverged),
+        ]),
+        ("a block that is its whole file", None, None, [
+            ({**same, "two/LAW.md": law.replace("\n", "\r\n")}, None),
+            ({**same, "three/LAW.md": "B" + law[1:]}, diverged),
+            ({**same, "three/LAW.md": law[:-1] + "!"}, diverged),
+        ]),
+    ]
+    failures = 0
+    for name, start, end, plants in shapes:
+        named: list[Plant] = [(files, needle if needle is None else f"{name}: {needle}") for files, needle in plants]
+        failures += misjudged(named, partial(check_blocks, blocks=[(name, copies, start, end)]))
+    return failures
+
+
+def prove_carries() -> int:
+    """A copy that matches its original inside the anchors raises nothing, whatever stands outside them and whatever ends the lines of either, and a copy that differs inside them, either file missing and either file without its anchor each raise their finding. A carry with no anchors is held to its whole file."""
+    guide = "The style's own opening.\n\n## Start\n\nThe carried tail.\n"
+    opened = guide.replace("The style's own opening.", "The arrow's own opening.")
+    tail: Carry = ("planted tail", "style/GUIDE.md", "arrow/GUIDE.md", "## Start", None)
+    whole: Carry = ("planted whole", "style/GUIDE.md", "arrow/GUIDE.md", None, None)
+    plants: list[Plant] = [
+        ({"style/GUIDE.md": guide, "arrow/GUIDE.md": opened.replace("\n", "\r\n")}, None),
+        ({"style/GUIDE.md": guide.replace("\n", "\r\n"), "arrow/GUIDE.md": opened}, None),
+        ({"style/GUIDE.md": guide, "arrow/GUIDE.md": guide.replace("The carried tail.", "The carried tail, bent.")}, "carried planted tail: arrow/GUIDE.md does not match style/GUIDE.md"),
+        ({"style/GUIDE.md": guide}, "carried planted tail: arrow/GUIDE.md is missing"),
+        ({"arrow/GUIDE.md": guide}, "carried planted tail: style/GUIDE.md is missing"),
+        ({"style/GUIDE.md": guide, "arrow/GUIDE.md": guide.replace("## Start", "## Begin")}, "carried planted tail: arrow/GUIDE.md lacks the anchor that bounds this block"),
+        ({"style/GUIDE.md": guide.replace("## Start", "## Begin"), "arrow/GUIDE.md": guide}, "carried planted tail: style/GUIDE.md lacks the anchor that bounds this block"),
+    ]
+    unanchored: list[Plant] = [
+        ({"style/GUIDE.md": guide, "arrow/GUIDE.md": guide.replace("\n", "\r\n")}, None),
+        ({"style/GUIDE.md": guide, "arrow/GUIDE.md": opened}, "carried planted whole: arrow/GUIDE.md does not match style/GUIDE.md"),
+    ]
+    return misjudged(plants, partial(check_carries, carries=[tail])) + misjudged(unanchored, partial(check_carries, carries=[whole]))
+
+
+def prove_carried_trees() -> int:
+    """A copy that holds every record of its original and no other, each the same text whatever ends its lines, raises nothing, and a record the copy lacks, a record it holds changed and a record of its own each raise their finding."""
+    record = "# 0001. Planted\n\nStatus: Accepted\n"
+    style = {"style/decisions/0001-planted.md": record, "style/decisions/0002-planted.md": record.replace("\n", "\r\n")}
+    copy = {"arrow/inherited/0001-planted.md": record.replace("\n", "\r\n"), "arrow/inherited/0002-planted.md": record}
+    plants: list[Plant] = [
+        ({**style, **copy}, None),
+        ({**style, "arrow/inherited/0001-planted.md": record}, "carried planted records: arrow/inherited/0002-planted.md is missing"),
+        ({**style, **copy, "arrow/inherited/0001-planted.md": record.replace("Accepted", "Superseded")}, "carried planted records: arrow/inherited/0001-planted.md does not match its original"),
+        ({**style, **copy, "arrow/inherited/0003-planted.md": record}, "carried planted records: arrow/inherited/0003-planted.md is not a record of style/decisions"),
+    ]
+    return misjudged(plants, partial(check_carried_trees, trees=[("planted records", "style/decisions", "arrow/inherited")]))
 
 
 # An action a workflow uses from another repository names the commit it runs, forty hex characters,
@@ -721,8 +832,8 @@ def prove_red_exit() -> int:
 
 
 def selftest() -> int:
-    """The pin rule, the landing rule, the tool rule and the field rule fire on each planted defect, and a run that finds something ends with a failing status."""
-    failures = prove_action_pins() + prove_landing() + prove_tools() + prove_fields() + prove_red_exit()
+    """Each of the seven rules fires on its planted defects, and a run that finds something ends with a failing status."""
+    failures = prove_blocks() + prove_carries() + prove_carried_trees() + prove_action_pins() + prove_landing() + prove_tools() + prove_fields() + prove_red_exit()
     if failures:
         print(f"{failures} rule(s) did not fire.")
         return 1
@@ -736,9 +847,9 @@ def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
     problems: list[str] = []
-    check_blocks(problems)
-    check_carries(problems)
-    check_carried_trees(problems)
+    check_blocks(problems, ROOT, BLOCKS)
+    check_carries(problems, ROOT, CARRIES)
+    check_carried_trees(problems, ROOT, CARRIED_TREES)
     check_action_pins(problems, ROOT)
     check_landing(problems, ROOT)
     check_tools(problems, ROOT, TOOLS)
