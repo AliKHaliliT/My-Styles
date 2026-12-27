@@ -586,6 +586,7 @@ TOOLS = [
     "scripts/audit_treasury.py",
     "scripts/rehearse_adoption.py",
     "scripts/take_chain.py",
+    "scripts/break_points.py",
     "Keel/scripts/audit_docs.py",
     "Keel/scripts/cut_edition.py",
     "Quiver/scripts/audit_inquiry.py",

@@ -1,0 +1,89 @@
+# Breaks of scripts/audit_family.py that its proofs let pass, each one judged and accepted for the reason under it.
+# The tool that reads this file is scripts/break_points.py, and its opening words say how a line is written.
+
+BLOCKS | element | *
+    A row of this table, or a file in a row, is the family's one word on what is shared. Nothing else in the tree says a block is carried, so a row or a file dropped reads as one never written.
+
+CARRIES | element | *
+    A row of this table is the family's one word on what an arrow carries from its style, and nothing else in the tree says it.
+
+TOOLS | element | *
+    The list is the family's one word on which files are its tools, and nothing else in the tree says it.
+
+check_blocks | argument | the first two arguments of `block.replace("\r\n", "\n")` swapped
+    The read has already made every line ending one, so the same call on every copy changes nothing a run shows.
+
+check_carries | argument | the first two arguments of `cut(path.read_text(encoding="utf-8", errors="replace"), start, end)...` swapped
+    The call swapped is the one behind the cut, which makes line endings one. The read has already done so, and both texts take the same call.
+
+USES_LINE | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the line's first character with the anchor or without it.
+
+USES_LINE | pattern | quantifier * after '^\\s' changed, the part must be present
+    A uses line stands under a job or a step, so it never begins at the margin.
+
+USES_LINE | pattern | quantifier * after '^\\s*-?\\s' changed, the part must be present
+    A dash is followed by a space where it opens a list item, and a uses line with no dash is indented, so the part is always there.
+
+USES_LINE | pattern | quantifier * after '-?\\s*uses:\\s' changed, the part must be present
+    A key is followed by a space before its value, or the line is no key.
+
+USES_LINE | pattern | quantifier + after '*uses:\\s*(\\S' changed, the part may be absent
+    Only a uses key with no value reads differently, and no workflow runs with one.
+
+USES_LINE | pattern | anchor $ dropped
+    The part before it already runs to the line's end.
+
+PINNED_USES | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the line's first character with the anchor or without it.
+
+PINNED_USES | pattern | quantifier + after '^[^@]' changed, the part may be absent
+    Only a reference with nothing before its at sign reads differently, and no action is named so.
+
+VERSION_COMMENT | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the line's first character with the anchor or without it.
+
+VERSION_COMMENT | pattern | quantifier + after '^\\s' changed, the part may be absent
+    The reference ahead of it takes every character up to a space, so what follows the reference always opens with one.
+
+seat_folders | condition | `p.is_dir()` ignored in `p.is_dir() and (p / "AGENTS.md").is_file()`
+    A file holds no guide inside it, so the other half of the test already refuses it.
+
+runs_a_program | condition | `isinstance(node, ast.Call)` ignored in `isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr ...`
+    Its one caller asks the same thing before it calls.
+
+unnamed_readers | condition | `isinstance(node, ast.Call)` ignored in `isinstance(node, ast.Call) and runs_a_program(node)`
+    The function it calls asks the same thing first.
+
+check_tools | condition | `own is None` ignored in `speaker is None or own is None or ast.dump(speaker) != ast.dump(own)`
+    The audit calls its own speak_utf8 before anything else, so a run in which that function is gone never reaches this line.
+
+FIELD_HEADING | pattern | quantifier + after '^## (.' changed, the part may be absent
+    Only a heading with no words reads differently.
+
+FIELD_HEADING | pattern | anchor $ dropped
+    The part before it already runs to the line's end.
+
+FIELD_ROW | pattern | anchor ^ dropped
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.
+
+FIELD_ROW | pattern | quantifier + after ' (?P<field>.' changed, the part may be absent
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.
+
+FIELD_ROW | pattern | quantifier + after 'P<file>[^\\]]' changed, the part may be absent
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.
+
+FIELD_ROW | pattern | quantifier + after ']]+)\\]\\([^)]' changed, the part may be absent
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.
+
+FIELD_ROW | pattern | class member '/' dropped from '[^/)]'
+    The part ahead of it is greedy and takes every slash up to the last, so the class never meets one.
+
+FIELD_ROW | pattern | class member ')' dropped from '[^/)]'
+    Only a file name that holds a closing bracket reads differently, and the list's own tool writes none.
+
+FIELD_ROW | pattern | quantifier + after 'linked>[^/)]' changed, the part may be absent
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.
+
+FIELD_ROW | pattern | anchor $ dropped
+    The list is written by the family's own tool, and only a row that tool never writes reads differently.

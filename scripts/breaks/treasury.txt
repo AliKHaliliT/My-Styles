@@ -1,0 +1,38 @@
+# Breaks of scripts/audit_treasury.py that its proofs let pass, each one judged and accepted for the reason under it.
+# The tool that reads this file is scripts/break_points.py, and its opening words say how a line is written.
+
+CODE | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+SPLICE | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+RECORD | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+git | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+landing_base | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+unlanded_records | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+prose_blocks | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+splice_candidates | * | *
+    This is part of the advice on a colon splice, which decides nothing and gates nothing. Its proof holds the three shapes it must name and the three it must leave alone, and the rest of its reading stays with review.
+
+BOLD | pattern | quantifier + after '\\*\\*([^*]' changed, the part may be absent
+    Only four asterisks in a row ahead of a name on the same line read differently. A name of no characters is dropped like every name of one or two.
+
+main | branch | the condition `advice` negated
+    The advice is printed and decides nothing, so the lines that print it change no verdict.
+
+main | side-effect | `print(f"advisory, {len(advice)} item(s), decides nothing and gates nothing:")` never happens
+    The advice is printed and decides nothing, so the lines that print it change no verdict.
+
+main | side-effect | `print(f" {line}")` never happens
+    The advice is printed and decides nothing, so the lines that print it change no verdict.
