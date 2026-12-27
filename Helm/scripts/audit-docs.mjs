@@ -522,7 +522,8 @@ function checkStateEntries(held) {
 const statePath = resolve(ROOT, "STATE.md");
 if (existsSync(statePath)) {
   const text = readFileSync(statePath, "utf-8").replace(/\r\n/g, "\n");
-  const sections = [...text.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
+  // A heading with no name after its marks is a section all the same, one the schema does not hold.
+  const sections = [...text.matchAll(/^## (.*)$/gm)].map((m) => m[1]);
   if (sections.join(",") !== Object.keys(STATE_SECTIONS).join(",")) {
     problems.push(`STATE.md: sections are [${sections.join(", ")}], not the four the schema fixes`);
   }
@@ -538,7 +539,7 @@ if (existsSync(statePath)) {
 /** The documentation index table alone, because registration means a row there. */
 function indexRows(agents) {
   if (!agents.includes("## Documentation index")) return "";
-  return agents.split("## Documentation index")[1].split("\n## ")[0];
+  return agents.split("## Documentation index").slice(1).join("## Documentation index").split("\n## ")[0];
 }
 
 const docsDir = resolve(ROOT, "docs");
@@ -719,7 +720,7 @@ function checkUpstream() {
     problems.push("docs/UPSTREAM.md: no ## Open section");
     return;
   }
-  const body = text.split("## Open")[1];
+  const body = text.split("## Open").slice(1).join("## Open");
   const entries = [...body.matchAll(UPSTREAM_ENTRY)];
   if (entries.length === 0 && !body.includes("Nothing open.")) {
     problems.push("docs/UPSTREAM.md: Open holds entries or the words Nothing open.");
@@ -1292,7 +1293,7 @@ const WORKFLOW_FOLDERS = [".github/workflows", "edition/overlay/.github/workflow
 function workflowFiles() {
   return WORKFLOW_FOLDERS.map((name) => join(ROOT, name))
     .filter((folder) => existsSync(folder) && statSync(folder).isDirectory())
-    .flatMap((folder) => readdirSync(folder).filter((name) => /\.ya?ml$/.test(name)).sort().map((name) => join(folder, name)));
+    .flatMap((folder) => readdirSync(folder).filter((name) => /\.ya?ml$/.test(name) && statSync(join(folder, name)).isFile()).sort().map((name) => join(folder, name)));
 }
 
 // Every action a workflow uses from another repository is pinned to a commit, with its version named beside it.
@@ -1376,11 +1377,13 @@ if (existsSync(archPath)) {
 // so it fails rather than quietly checking less.
 // Every subfolder of docs/ is a record folder, so the diff is read over docs/ and only files
 // below a subfolder count; the flat living documents at the top change freely.
-// The record a diff header names, or nothing when the file is a flat living document at the top of docs/.
+// The record a diff header names, or nothing when the file is a flat living document at the top of docs/. Every
+// diff read here is asked over this tree's own docs folder, so what stands after that folder's place in the
+// repository is the path below it, and a folder above it whose name ends alike is never taken for it.
 function recordOf(header) {
   const path = header.slice(6);
-  const below = path.includes("docs/") ? path.split("docs/")[1] : "";
-  return below.includes("/") ? path : "";
+  const home = `${git("rev-parse", "--show-prefix").trim()}docs/`;
+  return path.slice(home.length).includes("/") ? path : "";
 }
 
 // Every hunk that changes a record, as the record's path with its removed and its added lines, a
@@ -1554,7 +1557,10 @@ if (advice.length > 0) {
 for (const problem of problems) console.log(problem);
 if (problems.length > 0) {
   console.log(`\n${problems.length} problem(s). The tree disagrees with its own conventions.`);
-  process.exit(1);
+  // The status is set and the run left to end by itself, since an exit called here cuts short whatever a pipe has
+  // not yet taken of the lines above.
+  process.exitCode = 1;
+} else {
+  const unread = nestedRoots().map((root) => `${root}/ not read, a project of its own under its own audit`).join("; ");
+  console.log(unread ? `The tree agrees with its own conventions (${unread}).` : "The tree agrees with its own conventions.");
 }
-const unread = nestedRoots().map((root) => `${root}/ not read, a project of its own under its own audit`).join("; ");
-console.log(unread ? `The tree agrees with its own conventions (${unread}).` : "The tree agrees with its own conventions.");
