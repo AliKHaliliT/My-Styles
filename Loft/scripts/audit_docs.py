@@ -2065,11 +2065,11 @@ def audit_once(checks: tuple[Callable[..., object], ...]) -> tuple[list[str], li
     return problems, advice, held
 
 
-# Plants, each an untracked file the glob-reading checks see, and the finding it must raise.
+# Plants, each an untracked file the glob-reading checks see, on a path of its own, and the finding it must raise.
 FILE_PLANTS = [
     ("docs/lowercase-planted.md", "# Planted\n", "organic documents are UPPERCASE markdown"),
     ("docs/PLANTED.md", "# Planted\n", "docs/PLANTED.md: not registered in the AGENTS.md index"),
-    ("docs/PLANTED.md", "# Planted\n\n" + "word " * 2001 + "\n", f"docs/PLANTED.md: 2003 words of prose against the {BUDGET_WORDS}-word budget"),
+    ("docs/PLANTED-LONG.md", "# Planted\n\n" + "word " * 2001 + "\n", f"docs/PLANTED-LONG.md: 2003 words of prose against the {BUDGET_WORDS}-word budget"),
     ("docs/decisions/bad-name-planted.md", "# Bad\n", "records are named NNNN-short-kebab-title.md"),
     (
         "docs/decisions/0093-planted-with-a-title-so-long-that-it-runs-past-the-seventy-two-character-cap.md",
@@ -2077,7 +2077,7 @@ FILE_PLANTS = [
         f"the cap is {NAME_CAP}",
     ),
     (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n", ".github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move"),
-    (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n", ".github/workflows/PLANTED.yml:6: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 names its commit and not its version"),
+    (".github/workflows/PLANTED-BARE.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n", ".github/workflows/PLANTED-BARE.yml:6: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 names its commit and not its version"),
     ("edition/overlay/.github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n", "edition/overlay/.github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move"),
 ]
 
@@ -2094,8 +2094,10 @@ APPEND_PLANTS = [
     ("docs/BASELINE.md", "word " * 2001 + "\n", f"words of prose against the {BUDGET_WORDS}-word budget; split by fission"),
 ]
 
-# Plants the tracked-tree checks can see; each is intent-to-added for one run.
+# Plants the tracked-tree checks can see, all intent-to-added for one run; a file named twice is planted once and
+# must raise both findings.
 TRACKED_PLANTS = [
+    ("nested-planted/AGENTS.md", "# Planted guide\n", "nested-planted/: carries a guide of its own and no docs audit"),
     ("stray-planted/note.txt", "nobody gave this a room\n", "stray-planted/: exists in the tree but has no room"),
     ("ROGUE-PLANTED.txt", "nobody named this\n", "ROGUE-PLANTED.txt: sits at the root but neither the map nor the baseline names it"),
     ("docs/planted.png", "not a document\n", "docs/planted.png: docs/ holds markdown documents only"),
@@ -2293,81 +2295,35 @@ def judged_by(*named: Callable[..., object]) -> Callable[[Callable[[], int]], Ca
 
 @judged_by(check_docs_zone, check_record_names, check_action_pins)
 def prove_file_plants() -> int:
-    """Each untracked plant raises its finding and leaves no trace."""
-    failures = 0
-    for rel, content, needle in FILE_PLANTS:
-        target = ROOT / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        try:
-            failures += expect(run()[0], needle, f"plant {rel}")
-        finally:
-            remove_planted(target, ROOT)
-    return failures
+    """The untracked plants, all standing for one run, each raise their finding and leave no trace."""
+    try:
+        for rel, content, _ in FILE_PLANTS:
+            (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / rel).write_text(content, encoding="utf-8")
+        problems = run()[0]
+    finally:
+        for rel, _, _ in FILE_PLANTS:
+            remove_planted(ROOT / rel, ROOT)
+    return sum(expect(problems, needle, f"plant {rel}") for rel, _, needle in FILE_PLANTS)
 
 
 @judged_by(check_documents)
 def prove_append_plants() -> int:
-    """Each plant appended to a living document raises its finding, and the document's bytes come back."""
-    failures = 0
-    for rel, appended, needle in APPEND_PLANTS:
-        target = ROOT / rel
-        if not target.exists():
+    """The plants appended to the living documents, all standing for one run, each raise their finding, and every document's bytes come back."""
+    held: dict[str, bytes] = {}
+    for rel in dict.fromkeys(rel for rel, _, _ in APPEND_PLANTS):
+        if (ROOT / rel).exists():
+            held[rel] = (ROOT / rel).read_bytes()
+        else:
             print(f"append plant skipped: {rel} is not in this tree")
-            continue
-        original = target.read_bytes()
-        target.write_bytes(original + appended.encode())
-        try:
-            failures += expect(run()[0], needle, f"plant on {rel}")
-        finally:
-            target.write_bytes(original)
-    return failures
-
-
-@judged_by(check_documents, check_version_story, advise_forms, check_docs_zone, check_record_links)
-def prove_unlisted_document() -> int:
-    """A flat document under docs/ that the list of living documents does not name is held to its paths, its links, its trees, its floor claim, its form and its citations like one the list names, each finding raised once whichever checks walk the folder; a document the list names is not judged a second time, and a file under docs/ that is no document is not read as one."""
-    declared = declared_python()
-    listed = ROOT / "docs/BASELINE.md"
-    if not listed.exists():
-        print("unlisted document plant skipped: no docs/BASELINE.md in this tree")
-        return 0
-    claimed = "3.11" if declared != "3.11" else "3.12"
-    names = ", ".join(f"`planted_{n}`" for n in range(DENSE_PARAGRAPH))
-    record = next(iter(sorted((ROOT / "docs/decisions").glob("*.md"))), None)
-    cited = "" if record is None or record_title(record) is None else f"\nSee [the record](decisions/{record.name}) in passing.\n"
-    rel = "docs/PLANTED-UNLISTED.md"
-    stray = ROOT / "docs/PLANTED-UNLISTED.txt"
-    original = listed.read_bytes()
     try:
-        (ROOT / rel).write_text(
-            "# Planted\n\nNames `docs/GHOST-PLANTED.md` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n"
-            "```text\nplanted/\n└── ghost_planted_file.py\n```\n\n"
-            f"Requires Python {claimed}+ here.\n\nThe planted paragraph names {names} in one breath.\n{cited}",
-            encoding="utf-8",
-        )
-        stray.write_text("Names `docs/GHOST-TEXT-PLANTED.md` in passing.\n", encoding="utf-8")
-        listed.write_bytes(original + b"\nNames `docs/GHOST-LISTED-PLANTED.md` in passing.\n")
-        problems, advice, _ = run()
-        wanted = [
-            f"{rel}:3: names `docs/GHOST-PLANTED.md`, which does not exist",
-            f"{rel}:3: links to NOWHERE-PLANTED.md, which does not resolve",
-            f"{rel}:7: the tree names ghost_planted_file.py, which exists nowhere in this repository",
-            f"{rel}:12: this paragraph names {DENSE_PARAGRAPH} references",
-            "names `docs/GHOST-LISTED-PLANTED.md`, which does not exist",
-        ]
-        if declared is not None:
-            wanted.append(f"{rel}: claims Python {claimed}+ while the tree declares {declared}")
-        if cited and record is not None:
-            wanted.append(f"{rel}:14: cites {record.name[:4]} without its title")
-        failures = sum(expect_once(problems + advice, needle, "the plant of an unlisted document") for needle in wanted)
-        if any("GHOST-TEXT-PLANTED" in line for line in problems):
-            failures += wrong("a file under docs/ that is no document was held to its paths")
-        return failures
+        for rel, original in held.items():
+            (ROOT / rel).write_bytes(original + "".join(appended for other, appended, _ in APPEND_PLANTS if other == rel).encode())
+        problems = run()[0]
     finally:
-        listed.write_bytes(original)
-        stray.unlink(missing_ok=True)
-        (ROOT / rel).unlink(missing_ok=True)
+        for rel, original in held.items():
+            (ROOT / rel).write_bytes(original)
+    return sum(expect(problems, needle, f"plant on {rel}") for rel, _, needle in APPEND_PLANTS if rel in held)
 
 
 # Rows the invariants proof inserts below the ledger's header, each with the finding its own line must raise;
@@ -2419,161 +2375,21 @@ def prove_invariant_plants() -> int:
     return failures
 
 
-@judged_by(check_rooms, check_docs_zone, check_em_dashes, check_invisible, check_bare_citations, check_seams)
+@judged_by(check_rooms, check_docs_zone, check_em_dashes, check_invisible, check_bare_citations, check_nested, check_seams)
 def prove_tracked_plants() -> int:
-    """Each plant the tracked-tree checks read raises its finding; nothing reaches a commit."""
-    failures = 0
-    for rel, content, needle in TRACKED_PLANTS:
-        target = ROOT / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        try:
-            track(rel)
-            failures += expect(run()[0], needle, f"tracked plant {rel}")
-        finally:
-            untrack(rel)
-            remove_planted(target, ROOT)
-    return failures
-
-
-def prove_owned_citation_line() -> int:
-    """A tracked line carrying a bare record number beside the same number with its owner raises nothing, so a form kept byte for byte is answered by the comment beside it."""
-    rel = "docs/PLANTED-OWNED.md"
-    target = ROOT / rel
-    target.write_text("# Planted\n\nThe wire form is \"decision 0001\", the style's decision 0001, Planted.\n", encoding="utf-8")
+    """The plants the tracked-tree checks read, all planted and tracked for one run, each raise their finding; nothing reaches a commit."""
+    plants = {rel: content for rel, content, _ in TRACKED_PLANTS}
     try:
-        track(rel)
-        noise = [p for p in run()[0] if rel in p and "by bare number" in p]
-        if not noise:
-            return 0
-        return wrong(f"an owned citation on the same line was reported as bare: {noise}")
-    finally:
-        untrack(rel)
-        remove_planted(target, ROOT)
-
-
-# What the proof of the byte rule plants for one run: a document a check reads itself, with the byte on its fifth
-# line under a first line that is blank, and five files the rule leaves alone, two of them with a character no
-# reader sees, one that is no text, one the attributes file declares generated, one in
-# the inherited folder, one in a project kept inside this one, which that project's own audit reads, and one git
-# tracks and the tree no longer holds.
-FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
-BYTE_DOCUMENT, BYTE_DECLARED, BYTE_GONE = "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "planted-gone.txt"
-BYTE_PLANTS = {
-    BYTE_DOCUMENT: b"\n# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
-    BYTE_DECLARED: FOREIGN,
-    "planted-bytes.bin": b"\0\xe2\x80\x8b" + FOREIGN,
-    "docs/inherited/0001-planted-bytes.md": b"# 0001. Planted\n\n\xe2\x80\x8b" + FOREIGN,
-    "planted-kept/AGENTS.md": b"# Planted guide\n",
-    "planted-kept/notes.txt": FOREIGN,
-    BYTE_GONE: FOREIGN,
-}
-
-
-def prove_foreign_bytes() -> int:
-    """A tracked document holding a byte outside UTF-8 is named by its file and line while the run reads on to the document's other finding, and a file that is no text, a declared one, an inherited one, one in a project kept inside this one and one the tree no longer holds are named for no byte; the file that is no text and the inherited one are named for no character a reader cannot see either, and the inherited one for no name; every plant and the declaration leave."""
-    attributes = ROOT / ".gitattributes"
-    original = attributes.read_bytes() if attributes.exists() else None
-    failures = 0
-    try:
-        attributes.write_bytes((original or b"") + f"\n{BYTE_DECLARED} linguist-generated\n".encode())
-        for rel, data in BYTE_PLANTS.items():
+        for rel, content in plants.items():
             (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
-            (ROOT / rel).write_bytes(data)
+            (ROOT / rel).write_text(content, encoding="utf-8")
             track(rel)
-        (ROOT / BYTE_GONE).unlink()
         problems = run()[0]
-        failures += expect(problems, f"{BYTE_DOCUMENT}:5: {FOREIGN_BYTE}", "a tracked document holding a byte outside UTF-8")
-        spared = [p for p in problems if ("invisible character" in p or "dated record named" in p) and p.startswith(("planted-bytes.bin", "docs/inherited/0001-planted-bytes.md"))]
-        if spared:
-            failures += wrong(f"a file that is no text, or one in the inherited folder, was named for what the rules leave alone there: {spared[:2]}")
-        failures += expect(problems, f"{BYTE_DOCUMENT}: not registered in the AGENTS.md index", "the same document, read past its byte")
-        named = sorted(p.split(":", 1)[0] for p in problems if FOREIGN_BYTE in p)
-        if named != [BYTE_DOCUMENT]:
-            failures += wrong(f"the byte rule named {named}, where one document alone holds a byte it judges")
     finally:
-        for rel in BYTE_PLANTS:
+        for rel in plants:
             untrack(rel)
             remove_planted(ROOT / rel, ROOT)
-        restore(attributes, original)
-    return failures
-
-
-def prove_declared_dashes() -> int:
-    """A tracked file over the budget, carrying an invisible character, a banned word and a record cited by its number alone, that the attributes file declares linguist-generated, in either way the attribute is written, raises nothing and is advised nothing, and the files and the declarations leave."""
-    attributes = ROOT / ".gitattributes"
-    original = attributes.read_bytes() if attributes.exists() else None
-    declared = {"docs/PLANTED-DECLARED.md": "linguist-generated", "docs/PLANTED-DECLARED-TRUE.md": "linguist-generated=true"}
-    attributes.write_bytes((original or b"") + "".join(f"\n{rel} {word}\n" for rel, word in declared.items()).encode())
-    try:
-        for rel in declared:
-            (ROOT / rel).write_text("\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\nSee decision 0001 in passing.\n", encoding="utf-8")
-            track(rel)
-        outcome = run()
-        noise = [p for p in outcome[0] if "PLANTED-DECLARED" in p and ("carries" in p or "by bare number" in p)]
-        noise += [a for a in outcome[1] if "PLANTED-DECLARED" in a and "inflated vocabulary" in a]
-        if not noise:
-            return 0
-        return wrong(f"a declared file over the budget was counted, cited or advised: {noise}")
-    finally:
-        for rel in declared:
-            untrack(rel)
-            remove_planted(ROOT / rel, ROOT)
-        restore(attributes, original)
-
-
-# What the proof plants for a run: a project's guide, an audit of its own, a file carrying every defect the
-# prose checks hold, one to a line after the first, a project of its own keeping, which is its audit's to
-# hold and never this one's, and a file beside the folder whose name opens as the folder's does.
-NESTED_PLANT = "nested-planted"
-NESTED_PARTS = {
-    "guide": (f"{NESTED_PLANT}/AGENTS.md", "# Planted guide\n"),
-    "audit": (f"{NESTED_PLANT}/scripts/audit_docs.py", "# Planted\n"),
-    "notes": (f"{NESTED_PLANT}/notes.md", "\u2014 \u2014 \u2014 \u200b\nSee decision 0001 in passing.\nWe delve into it here.\nThe reciever waits here.\n"),  # codespell:ignore reciever
-    "inner": (f"{NESTED_PLANT}/inner/AGENTS.md", "# Planted inner guide\n"),
-    "beside": (f"{NESTED_PLANT}.md", "\u2014 \u2014 \u2014\n"),
-}
-
-
-def planted_nest(parts: tuple[str, ...]) -> tuple[list[str], list[str]]:
-    """The findings and the advice that name the plant, with the named parts planted and tracked for one run."""
-    rels = [NESTED_PARTS[part][0] for part in parts]
-    try:
-        for part, rel in zip(parts, rels, strict=True):
-            target = ROOT / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(NESTED_PARTS[part][1], encoding="utf-8")
-            track(rel)
-        with run_memory():
-            problems, advice, _ = run()
-            advise_spelling(advice)
-    finally:
-        for rel in rels:
-            untrack(rel)
-            remove_planted(ROOT / rel, ROOT)
-    return [p for p in problems if NESTED_PLANT in p], [a for a in advice if NESTED_PLANT in a]
-
-
-def prove_nested_project() -> int:
-    """Under a guide and an audit of its own a planted project's file raises nothing here, and neither does a project it keeps, while its folder still needs a room and a file beside it is still read; a guide with no audit beside it fails; and the same file under no guide is read."""
-    problems, advice = planted_nest(("guide", "audit", "notes", "inner", "beside"))
-    noise = [line for line in problems + advice if "notes.md" in line or "/inner/" in line or "carries a guide of its own" in line]
-    failures = wrong(f"a project kept inside this one was read past its folder or asked for the audit it carries: {noise}") if noise else 0
-    failures += expect(problems, f"{NESTED_PLANT}/: exists in the tree but has no room", "the folder of a project kept inside this one")
-    failures += expect(problems, f"{NESTED_PLANT}.md carries 3 em dashes", "a file beside a project kept inside this one")
-    failures += expect(problems, f"{NESTED_PLANT}/: {UNNAMED}", "a project kept inside this one that no workflow names")
-    problems, _ = planted_nest(("guide", "notes"))
-    failures += expect(problems, f"{NESTED_PLANT}/: carries a guide of its own and no docs audit", "a guide with no audit beside it")
-    problems, advice = planted_nest(("notes",))
-    if any(UNNAMED in p for p in problems):
-        failures += wrong("a folder under no guide was asked for a workflow that names it")
-    for needle in ("notes.md carries 3 em dashes", "notes.md:1: carries U+200B", "notes.md:2: cites record 0001 by bare number"):
-        failures += expect(problems, needle, "a file under no guide")
-    failures += expect(advice, "notes.md:3: inflated vocabulary", "a file under no guide")
-    if shutil.which("codespell") is None:
-        print("kept project spelling case skipped: codespell is not on PATH")
-        return failures
-    return failures + expect(advice, "reciever ==> receiver", "a file under no guide")  # codespell:ignore reciever
+    return sum(expect(problems, needle, f"tracked plant {rel}") for rel, _, needle in TRACKED_PLANTS)
 
 
 # The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
@@ -2629,27 +2445,6 @@ def prove_workflow_names() -> int:
     return wrong(f"of the projects kept in the proof's repository the audit named {named or done.stderr.strip()[-200:]} as ones no workflow names, where {sorted(WORKFLOW_UNNAMED)} are")
 
 
-def prove_overlay_guide() -> int:
-    """A guide the editions lay over a cut makes no project of the overlay folder, so it is read as this project's own file and no audit is asked of it."""
-    rel = "edition/overlay/AGENTS.md"
-    target = ROOT / rel
-    if target.exists():
-        print("overlay guide plant skipped: this project's editions already lay a guide")
-        return 0
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text("# A public guide\n\n\u2014 \u2014 \u2014\n", encoding="utf-8")
-    try:
-        track(rel)
-        problems = run()[0]
-    finally:
-        untrack(rel)
-        remove_planted(target, ROOT)
-    failures = expect(problems, f"{rel} carries 3 em dashes", "a guide in the overlay folder")
-    if any("carries a guide of its own" in p for p in problems):
-        failures += wrong("the overlay folder was read as a project kept inside this one")
-    return failures
-
-
 @judged_by(check_em_dashes)
 def prove_record_dashes() -> int:
     """A record over the budget born in this working tree is judged; one born before the rule arrived is left to history, so the rehearsal proves that half."""
@@ -2702,24 +2497,24 @@ def state_variants() -> list[tuple[str, str, str]]:
 
 @judged_by(check_documents)
 def prove_state_plants() -> int:
-    """The STATE schema's decidable rules fire: the four sections, the horizon, and the cap on Now."""
+    """The STATE schema's decidable rules fire, the three plants standing for one run: the four sections, the horizon, and the cap on Now."""
     state = ROOT / "STATE.md"
     if not state.exists():
         print("STATE plants skipped: no STATE.md in this tree")
         return 0
-    failures = 0
     original = state.read_bytes()
     text = original.decode("utf-8").replace("\r\n", "\n")
-    for old, new, needle in state_variants():
-        if old not in text:
-            failures += wrong(f"STATE.md lacks {old!r}, so its plant cannot be placed")
-            continue
-        state.write_bytes(text.replace(old, new, 1).encode())
-        try:
-            failures += expect(run()[0], needle, f"STATE plant {needle!r}")
-        finally:
-            state.write_bytes(original)
-    return failures
+    lacking = [old for old, _, _ in state_variants() if old not in text]
+    if lacking:
+        return wrong(f"STATE.md lacks {lacking!r}, so its plants cannot be placed")
+    for old, new, _ in state_variants():
+        text = text.replace(old, new, 1)
+    state.write_bytes(text.encode())
+    try:
+        problems = run()[0]
+    finally:
+        state.write_bytes(original)
+    return sum(expect(problems, needle, f"STATE plant {needle!r}") for _, _, needle in state_variants())
 
 
 # Files the next proof plants and tracks for one run: three in a subfolder of docs/, named as a dated record is, past
@@ -2744,17 +2539,18 @@ def edge_failures(problems: list[str], advice: list[str], quoted: str | None) ->
         (advice, f"{EDGE_DEEP}:2: inflated vocabulary"),
         (advice, f"{EDGE_FLAT}:1: inflated vocabulary"),
         (problems, f"{EDGE_BYTES}:2: patches a module with 'unittest.mock'"),
+        (problems, f"{EDGE_BYTES}:1: {FOREIGN_BYTE}"),
     )
     failures = sum(expect(lines, needle, "a tracked edge") for lines, needle in due)
     spared = (EDGE_WORKFLOWS, EDGE_BINARY, EDGE_GONE, "docs/PROSE.md", *([quoted] if quoted else []))
-    named = ("by bare number", "inflated vocabulary", "patches a module")
+    named = ("by bare number", "inflated vocabulary", "patches a module", "holds a byte")
     noise = [line for line in problems + advice if f"{EDGE_DATED}: {undated}" in line or (line.startswith((*(f"{rel}:" for rel in spared), f"{EDGE_DEEP}:4:", f"{EDGE_DEEP}:5:")) and any(words in line for words in named))]
     return failures + (wrong(f"a file the rules leave alone was named: {noise[:3]}") if noise else 0)
 
 
-@judged_by(check_docs_zone, check_bare_citations, check_seams, advise_vocabulary)
+@judged_by(check_docs_zone, check_bare_citations, check_encoding, check_seams, advise_vocabulary)
 def prove_tracked_edges() -> int:
-    """Of the files planted and tracked for one run, a file below a docs/ subfolder is named unless its name is a dated record's whole; a record cited by its number alone, as a decision or as a record, and a banned word are named two folders deep outside docs/ and in a flat document, where a longer word that ends alike and a number a digit too long are no citation, and are left alone in a record, in the workflows' folder, in the prose law and in a file that is no text; a patched module is named at its own line in a test that holds a byte outside UTF-8; and a test git tracks and the tree no longer holds stops nothing."""
+    """Of the files planted and tracked for one run, a file below a docs/ subfolder is named unless its name is a dated record's whole; a record cited by its number alone, as a decision or as a record, and a banned word are named two folders deep outside docs/ and in a flat document, where a longer word that ends alike and a number a digit too long are no citation, and are left alone in a record, in the workflows' folder, in the prose law and in a file that is no text; a patched module is named at its own line in a test that holds a byte outside UTF-8, and the byte at its own; and a test git tracks and the tree no longer holds stops nothing and is named for no byte, as the file that is no text is."""
     decisions = ROOT / "docs/decisions"
     quoted = f"docs/decisions/{free_number(decisions, 900)}-planted-quoted.md" if decisions.is_dir() else None
     plants = {
@@ -2982,9 +2778,26 @@ def prove_folder_named_as_file() -> int:
 # package roots are named as no seat's own is, one by a single letter and one with an underscore before its first
 # letter, a digit and an underscore after it, and the readme names a module of each that the root does not hold.
 # The module's name is put together where it is planted, since a name this file spells out is one the project declares.
+# The project also keeps a project with an audit of its own, whose files are that audit's to hold, a file of every
+# defect among them, a file with a byte outside UTF-8 and a project of its own keeping; a folder with a guide and
+# no audit; the file of every defect under no guide; a guide the editions lay over a cut; a document that cites a
+# record by its number beside the same number with its owner; and a byte outside UTF-8 on a document's fifth line
+# and in four files the byte rule leaves alone, one declared generated, one that is no text, one inherited and one
+# git tracks and the tree no longer holds. A flat document that the list of living documents does not name is
+# held like one it names, to its path, its link, its tree, its floor claim, its form and its citation, each once,
+# while a document the list names is judged once and a file beside them that is no document is not read as one.
 PROJECT_ROOTS = ("q", "_p9_x")
+UNLISTED = (
+    "# Planted\n\nNames `docs/GHOST-PLANTED.md` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n"
+    "```text\nplanted/\n└── ghost_planted_file.py\n```\n\n"
+    "Requires Python 3.11+ here.\n\n"
+    f"The planted paragraph names {', '.join(f'`planted_{n}`' for n in range(DENSE_PARAGRAPH))} in one breath.\n\n"
+    "See [the record](decisions/0001-planted-first.md) in passing.\n"
+)
+DEFECTS = "\u2014 \u2014 \u2014 \u200b\nSee decision 0001 in passing.\nWe delve into it here.\nThe reciever waits here.\n"  # codespell:ignore reciever
+FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
+PROJECT_GONE = "scripts/planted-gone.txt"
 PROJECT_SKIPPED = {".git": "planted_in_git.py", ".venv": "planted_in_venv.py", "node_modules": "planted_in_modules.py", "__pycache__": "planted_in_cache.py", ".ruff_cache": "planted_in_ruff.py", "dist": "planted_in_dist.py", "build": "planted_in_build.py"}
-PROJECT_WORDS = ("sits at the root", "the tree names", UNNAMED, "claims Python", "import graph", "which does not exist", "carries a guide of its own", "records are named")
 
 
 def planted_project() -> dict[str, bytes]:
@@ -3008,14 +2821,88 @@ def planted_project() -> dict[str, bytes]:
         "kept-host/scripts/audit_inquiry.py": b"# Its own audit.\n",
         "real_file.py": b"REAL = 1\n",
         "pyproject.toml": b'[tool.ruff]\ntarget-version = "py314"\n\n[tool.importlinter]\nroot_packages = ["planted"]\n',
-        "docs/ARCHITECTURE.md": "# Map\n\n```text\nplanted/\n├── docs/\n├── scripts/\n├── src/\n├── kept/\n├── pyproject.toml\n└── real_file.py\n```\n".encode(),
+        "docs/ARCHITECTURE.md": "# Map\n\n```text\nplanted/\n├── docs/\n├── edition/\n├── guide-planted/\n├── plain-planted/\n├── scripts/\n├── src/\n├── kept/\n├── .gitattributes\n├── nested-planted.md\n├── pyproject.toml\n└── real_file.py\n```\n\nNames `docs/GHOST-LISTED-PLANTED.md` in passing.\n".encode(),
+        "docs/PLANTED-UNLISTED.md": UNLISTED.encode(),
+        "docs/PLANTED-UNLISTED.txt": b"Names `docs/GHOST-TEXT-PLANTED.md` in passing.\n",
+        "docs/decisions/0001-planted-first.md": history_record("0001", "Planted first"),
         "kept/AGENTS.md": b"# A kept project\n",
         "kept/scripts/audit_docs.py": b"# Its own audit.\n",
+        "nested-planted/AGENTS.md": b"# Planted guide\n",
+        "nested-planted/scripts/audit_docs.py": b"# Planted\n",
+        "nested-planted/notes.md": DEFECTS.encode(),
+        "nested-planted/bytes.txt": FOREIGN,
+        "nested-planted/inner/AGENTS.md": b"# Planted inner guide\n",
+        "nested-planted.md": "\u2014 \u2014 \u2014\n".encode(),
+        "guide-planted/AGENTS.md": b"# Planted guide\n",
+        "plain-planted/notes.md": DEFECTS.encode(),
+        "edition/overlay/AGENTS.md": "# A public guide\n\n\u2014 \u2014 \u2014\n".encode(),
+        "docs/PLANTED-OWNED.md": b'# Planted\n\nThe wire form is "decision 0001", the style\'s decision 0001, Planted.\n',
+        "docs/PLANTED-BYTES.md": b"\n# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
+        "docs/PLANTED-DECLARED-BYTES.md": FOREIGN,
+        ".gitattributes": b"docs/PLANTED-DECLARED-BYTES.md linguist-generated\n",
+        "scripts/planted-bytes.bin": b"\0\xe2\x80\x8b" + FOREIGN,
+        "docs/inherited/0001-planted-bytes.md": b"# 0001. Planted\n\n\xe2\x80\x8b" + FOREIGN,
+        PROJECT_GONE: FOREIGN,
     }
 
 
+def planted_due() -> tuple[list[str], list[str]]:
+    """What a run over the made-up project is to say, each finding and each advice by the words it opens with, in their order; the speller's advice is due where the speller is on the path."""
+    drawn = [f"AGENTS.md:{6 + index}: the tree names {name}, which exists nowhere in this repository" for index, name in enumerate(PROJECT_SKIPPED.values())]
+    unlisted = ("docs/ARCHITECTURE.md", "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "docs/PLANTED-OWNED.md", "docs/PLANTED-UNLISTED.md")
+    wanted = [
+        *drawn,
+        "ROGUE-PLANTED.txt: sits at the root but neither the map nor the baseline names it",
+        ".gitignore: a second working tree's directory is ignored before it is created",
+        *(f"{kept}/: {UNNAMED}" for kept in ("guide-planted", "kept", "kept-client", "kept-host", "nested-planted")),
+        *(f"{kept}/: exists in the tree but has no room" for kept in ("kept-client", "kept-host", "nested-planted")),
+        "guide-planted/: carries a guide of its own and no docs audit",
+        "STATE.md:9: names `docs/GHOST-STATE-PLANTED.md`, which does not exist",
+        *(f"{rel}: not registered in the AGENTS.md index" for rel in unlisted),
+        "docs/decisions/0094-planted.md.backup.md: records are named NNNN-short-kebab-title.md",
+        "docs/decisions/0095-.md: records are named NNNN-short-kebab-title.md",
+        "docs/inherited/0001-planted-bytes.md: docs/inherited/ has no row in the AGENTS.md index",
+        "docs/planted-notes/AGENTS.md: docs/planted-notes/ has no row in the AGENTS.md index",
+        "docs/planted-notes/AGENTS.md: a file below a docs/ subfolder is a dated record named",
+        *(f"{rel} carries 3 em dashes" for rel in ("edition/overlay/AGENTS.md", "nested-planted.md", "plain-planted/notes.md")),
+        "plain-planted/notes.md:1: carries U+200B, an invisible character",
+        "plain-planted/notes.md:2: cites record 0001 by bare number",
+        f"docs/PLANTED-BYTES.md:5: {FOREIGN_BYTE}",
+        "README.md: claims Python 3.11+ while the tree declares 3.14",
+        *(f"README.md:5: names the module `{root}.ghost`, which does not exist" for root in PROJECT_ROOTS),
+        "docs/ARCHITECTURE.md:18: names `docs/GHOST-LISTED-PLANTED.md`, which does not exist",
+        "docs/PLANTED-UNLISTED.md:3: names `docs/GHOST-PLANTED.md`, which does not exist",
+        "docs/PLANTED-UNLISTED.md:3: links to NOWHERE-PLANTED.md, which does not resolve",
+        "docs/PLANTED-UNLISTED.md:7: the tree names ghost_planted_file.py, which exists nowhere in this repository",
+        "docs/PLANTED-UNLISTED.md:14: cites 0001 without its title",
+        "docs/PLANTED-UNLISTED.md: claims Python 3.11+ while the tree declares 3.14",
+        "docs/PLANTED-UNLISTED.txt: docs/ holds markdown documents only",
+        "src/: holds 2 package directories",
+        "the import graph library is not installed, so the contract's coverage cannot be verified; install the dev group",
+    ]
+    advised = [f"docs/PLANTED-UNLISTED.md:12: this paragraph names {DENSE_PARAGRAPH} references", "plain-planted/notes.md:3: inflated vocabulary"]
+    if shutil.which("codespell") is not None:
+        advised.append("plain-planted/notes.md:4: reciever ==> receiver")  # codespell:ignore reciever
+    return sorted(wanted), sorted(advised)
+
+
 def prove_planted_project() -> int:
-    """A copy of this audit over a made-up project names each file its guide's tree draws that only a folder the audit never walks holds, the one root file no room names, the path its state file names and the tree lacks, each project kept inside it, with any of the three audits a style carries, which no workflow names where the repository holds none, and no project for a guide under the documents' own folder, a record named past its ending and one with no name after its number, the floor claim that is not the declared version's, a module that neither of two package roots holds, one root named by a single letter and one with an underscore and a digit in its name, and the graph library, which this run is kept from finding; the guide, the readme, the state file and the license are asked for no room."""
+    """A copy of this audit over a made-up project says of it exactly what is due, every finding and every advice and no other.
+
+    It names each file the guide's tree draws that only a folder the audit never walks holds, the one root file no
+    room names, the path the state file names and the tree lacks, each project kept inside, with any of the three
+    audits a style carries or with a guide and none, which no workflow names where the repository holds none, the
+    folder of a kept project that the map does not draw, a record named past its ending and one with no name after
+    its number, the floor claim that is not the declared version's, a module that neither of two package roots
+    holds, one root named by a single letter and one with an underscore and a digit in its name, and the graph
+    library, which this run is kept from finding. A kept project's own files are left to its audit, a file of every
+    defect, a file with a byte outside UTF-8 and a project of its own keeping among them, while the file beside its
+    folder and the file of every defect under no guide are read. A guide under the documents' own folder and one
+    the editions lay over a cut make no project. A record's number beside the same number with its owner is no
+    bare citation. A byte outside UTF-8 is named at its line in a document, which is read on to its other finding,
+    and in no file that is declared generated, is no text, is inherited or is gone from the tree, and the file that
+    is no text and the inherited one are named for no character a reader cannot see.
+    """
     with tempfile.TemporaryDirectory() as scratch:
         root, hidden = Path(scratch) / "project", Path(scratch) / "hidden"
         root.mkdir()
@@ -3029,40 +2916,44 @@ def prove_planted_project() -> int:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
         fixture_git(root, "add", "--", *tracked)
+        (root / PROJECT_GONE).unlink()
         # The interpreter is this one and the script is this file's own copy.
         done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(PYTHONPATH=str(hidden)), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
-    found = sorted(line for line in done.stdout.splitlines() if any(words in line for words in PROJECT_WORDS))
-    drawn = [f"AGENTS.md:{6 + index}: the tree names {name}, which exists nowhere in this repository" for index, name in enumerate(PROJECT_SKIPPED.values())]
-    wanted = sorted([
-        *drawn,
-        "ROGUE-PLANTED.txt: sits at the root but neither the map nor the baseline names it",
-        *(f"{kept}/: {UNNAMED}" for kept in ("kept", "kept-client", "kept-host")),
-        "STATE.md:9: names `docs/GHOST-STATE-PLANTED.md`, which does not exist",
-        "docs/decisions/0094-planted.md.backup.md: records are named NNNN-short-kebab-title.md",
-        "docs/decisions/0095-.md: records are named NNNN-short-kebab-title.md",
-        "README.md: claims Python 3.11+ while the tree declares 3.14",
-        *(f"README.md:5: names the module `{root}.ghost`, which does not exist" for root in PROJECT_ROOTS),
-        "the import graph library is not installed, so the contract's coverage cannot be verified; install the dev group",
-    ])
-    if len(found) == len(wanted) and all(line.startswith(start) for line, start in zip(found, wanted, strict=True)):
+    said = done.stdout.splitlines()
+    heads = ("each named with what it needs:", "decides nothing and gates nothing:", "The tree disagrees with its own conventions.")
+    found = sorted(line for line in said if line and not line.startswith(" ") and not line.endswith(heads))
+    advice = sorted(line.strip() for line in said if line.startswith("  ") and "did not run" not in line)
+    wanted, advised = planted_due()
+    if [len(found), len(advice)] == [len(wanted), len(advised)] and all(line.startswith(start) for line, start in zip(found + advice, wanted + advised, strict=True)):
         return 0
-    return wrong(f"of the made-up project the audit said {found or (done.stderr or done.stdout).strip()[-200:]}, where {wanted} was due")
+    strays = [line for line in found + advice if not any(line.startswith(start) for start in wanted + advised)]
+    missed = [start for start in wanted + advised if not any(line.startswith(start) for line in found + advice)]
+    return wrong(f"of the made-up project the audit said {strays[:3] or (done.stderr or done.stdout).strip()[-200:]} beyond what was due and left unsaid {missed[:3]}, in {len(found)} finding(s) and {len(advice)} advice where {len(wanted)} and {len(advised)} were due")
 
 
 # A made-up project every check passes: a guide with its index, a readme with a floor claim, a banned word and a
 # misspelling, the state file, a declared version, the ignore file, a map, a package under src/ with a door and a
-# subpackage, a workflow that names the project kept inside, and that project.
+# subpackage, a workflow that names the project kept inside, and that project. Two things in it would be findings and
+# are none. The guide names a path the ignore file holds, under a folder the proof makes on disk, and two files
+# over the dash budget, each with a character no reader sees, a banned word and a record cited by its number
+# alone, are declared generated, one in each way the attribute is written. The readme's second misspelling is a
+# term of the project's own list, and a file git does not track holds the first one again.
 def clean_project() -> dict[str, bytes]:
     """The clean project's tracked files."""
-    guide = "# Planted\n\n## Documentation index\n\n| Document | What it is |\n| --- | --- |\n| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The map. |\n"
-    drawn = "# Map\n\n```text\nplanted/\n├── .github/\n├── docs/\n├── kept/\n├── scripts/\n├── src/\n│   └── planted/\n│       └── core/\n├── .gitignore\n└── pyproject.toml\n```\n"
+    guide = "# Planted\n\n## Documentation index\n\n| Document | What it is |\n| --- | --- |\n| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The map. |\n\nNames `.claude/worktrees/` in passing.\n"
+    drawn = "# Map\n\n```text\nplanted/\n├── .github/\n├── docs/\n├── kept/\n├── scripts/\n├── src/\n│   └── planted/\n│       └── core/\n├── .codespellignore\n├── .gitattributes\n├── .gitignore\n├── PLANTED-DECLARED.md\n├── PLANTED-DECLARED-TRUE.md\n└── pyproject.toml\n```\n"
+    declared = "\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\nSee decision 0001 in passing.\n".encode()
     return {
         AUDIT_HOME: Path(__file__).read_bytes(),
         "AGENTS.md": guide.encode(),
-        "README.md": b"# Planted\n\nRequires Python 3.14+ here.\n\nWe delve into it here.\n\nThe reciever waits here.\n",  # codespell:ignore reciever
+        "README.md": b"# Planted\n\nRequires Python 3.14+ here.\n\nWe delve into it here.\n\nThe reciever waits here.\n\nIt occured here.\n",  # codespell:ignore reciever,occured
+        IGNORE_FILE: b"occured\n",  # codespell:ignore occured
         "STATE.md": STATE_CANON.encode(),
         "pyproject.toml": b'[tool.ruff]\ntarget-version = "py314"\n',
         ".gitignore": b".worktrees/\n.claude/worktrees/\n",
+        ".gitattributes": b"PLANTED-DECLARED.md linguist-generated\nPLANTED-DECLARED-TRUE.md linguist-generated=true\n",
+        "PLANTED-DECLARED.md": declared,
+        "PLANTED-DECLARED-TRUE.md": declared,
         "docs/ARCHITECTURE.md": drawn.encode(),
         "src/planted/__init__.py": b"",
         "src/planted/core/__init__.py": b"",
@@ -3098,7 +2989,7 @@ def clean_said(spelled: bool) -> list[str]:
 
 
 def prove_clean_project() -> int:
-    """A copy of this audit over a made-up project that every check passes ends clean and prints, line for line, the checks that had nothing to run on, its advice, and the closing words with the package root it held and the project it left to that project's own audit; run again where the path holds no speller, it names the spelling pass as not run and advises of no spelling."""
+    """A copy of this audit over a made-up project that every check passes ends clean and prints, line for line, the checks that had nothing to run on, its advice, and the closing words with the package root it held and the project it left to that project's own audit, so a path the ignore file holds raises nothing where a living document names it, and a file declared generated, in either way the attribute is written, raises nothing and is advised nothing whatever it carries; of three misspellings it advises of the one a tracked file holds, and of neither the one the project's own list of terms names nor the one in a file git does not track; run again where the path holds no speller, it names the spelling pass as not run and advises of no spelling."""
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         fixture_git(root, "init", "-q", "-b", "main")
@@ -3106,7 +2997,10 @@ def prove_clean_project() -> int:
         for rel, data in clean_project().items():
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
+        # The folder the guide's ignored path stands under is on this disk, as it is on a desk that uses it.
+        (root / ".claude").mkdir()
         fixture_commit(root)
+        (root / "scripts/PLANTED-UNTRACKED.txt").write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
         failures = 0
         # The second run's path holds git's own folder alone, where on most machines no speller stands.
         for path in (os.environ.get("PATH", ""), str(Path(shutil.which("git") or "git").parent)):
@@ -4359,28 +4253,6 @@ def prove_link_repair() -> int:
     return failures
 
 
-def prove_ignored_path() -> int:
-    """A living document naming an ignored path under a folder that exists on this machine raises nothing."""
-    agents = ROOT / "AGENTS.md"
-    settings = ROOT / ".claude"
-    if not agents.exists():
-        print("ignored path plant skipped: no AGENTS.md in this tree")
-        return 0
-    created = not settings.exists()
-    if created:
-        settings.mkdir()
-    original = agents.read_bytes()
-    try:
-        agents.write_bytes(original + b"\nNames `.claude/worktrees/` in passing.\n")
-        if any("`.claude/worktrees/`" in p for p in run()[0]):
-            return wrong("an ignored path under a folder that exists on this machine was reported as one that does not exist")
-        return 0
-    finally:
-        agents.write_bytes(original)
-        if created:
-            settings.rmdir()
-
-
 @judged_by(check_documents)
 def prove_returned_ignore() -> int:
     """With the ignore file carrying carriage returns and a blank line, a folder the tree lacks is still reported where a living document names it with its slash, and a folder and a file that file covers are still left alone; every file comes back."""
@@ -4644,41 +4516,6 @@ def prove_unlanded_advice() -> int:
     return wrong(f"of the records main does not hold yet, the audit advised {said[0] or 'nothing'} where main is a local branch and {said[1] or 'nothing'} where it is the remote's alone, and {due[0]} and {due[1]} were due")
 
 
-def prove_spelling_plant() -> int:
-    """A misspelling appended to the README is advised where codespell is installed, and the bytes come back."""
-    readme = ROOT / "README.md"
-    if shutil.which("codespell") is None or not readme.exists():
-        print("spelling plant skipped: codespell is not on PATH or no README.md in this tree")
-        return 0
-    original = readme.read_bytes()
-    readme.write_bytes(original + b"\nThe reciever waits here.\n")  # codespell:ignore reciever
-    try:
-        advice: list[str] = []
-        advise_spelling(advice)
-        if any("reciever ==> receiver" in a for a in advice):  # codespell:ignore reciever
-            return 0
-        return wrong("a misspelling appended to README.md raised no spelling advice")
-    finally:
-        readme.write_bytes(original)
-
-
-def prove_untracked_spelling() -> int:
-    """A misspelling in a file git does not track raises no spelling advice, and the file leaves."""
-    if shutil.which("codespell") is None:
-        print("untracked spelling plant skipped: codespell is not on PATH")
-        return 0
-    planted = ROOT / "PLANTED-UNTRACKED.txt"
-    planted.write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
-    try:
-        advice: list[str] = []
-        advise_spelling(advice)
-        if any("PLANTED-UNTRACKED" in a for a in advice):
-            return wrong("a misspelling in a file git does not track was advised")
-        return 0
-    finally:
-        planted.unlink()
-
-
 # Tracked files carrying one misspelling each, with whether the spelling pass reads them. The tool's walk passed
 # over a hidden name and a name in its skip list, a folder's or a file's, and the pass keeps both rules; the
 # last of them sorts after every path of the tree, so it falls in the last run when the paths are cut.
@@ -4771,31 +4608,6 @@ def prove_spelling_reach() -> int:
     return failures
 
 
-def prove_ignored_term() -> int:
-    """A misspelling named in the project's own ignore file is not advised, and both files come back."""
-    readme = ROOT / "README.md"
-    ignore = ROOT / IGNORE_FILE
-    if shutil.which("codespell") is None or not readme.exists():
-        print("ignored term plant skipped: codespell is not on PATH or no README.md in this tree")
-        return 0
-    original = readme.read_bytes()
-    had = ignore.read_bytes() if ignore.exists() else None
-    readme.write_bytes(original + b"\nThe reciever waits here.\n")  # codespell:ignore reciever
-    ignore.write_bytes((had or b"") + b"reciever\n")  # codespell:ignore reciever
-    try:
-        advice: list[str] = []
-        advise_spelling(advice)
-        if any("reciever ==> receiver" in a for a in advice):  # codespell:ignore reciever
-            return wrong(f"a misspelling named in {IGNORE_FILE} was still advised")
-        return 0
-    finally:
-        readme.write_bytes(original)
-        if had is None:
-            ignore.unlink()
-        else:
-            ignore.write_bytes(had)
-
-
 # The branch the stale-branch proof plants at main's tip, and the call that takes it back.
 STALE_BRANCH = "planted-stale-branch"
 STALE_BRANCH_BACK = ("branch", "-D", STALE_BRANCH)
@@ -4854,12 +4666,7 @@ def tree_state() -> str:
 # The proofs that plant in the index, each of which an index git cannot write must stop before the audit runs.
 INDEX_PROOFS = (
     prove_tracked_plants,
-    prove_owned_citation_line,
     prove_record_dashes,
-    prove_declared_dashes,
-    prove_foreign_bytes,
-    prove_nested_project,
-    prove_overlay_guide,
     prove_spelling_reach,
     prove_landed_choice,
 )
@@ -5283,18 +5090,12 @@ def selftest() -> int:
         prove_file_plants,
         prove_pin_edges,
         prove_append_plants,
-        prove_unlisted_document,
         prove_invariant_plants,
         prove_tracked_plants,
         prove_tracked_edges,
         prove_room_edges,
-        prove_owned_citation_line,
         prove_record_dashes,
-        prove_declared_dashes,
-        prove_foreign_bytes,
-        prove_nested_project,
         prove_workflow_names,
-        prove_overlay_guide,
         prove_twin_numbers,
         prove_state_plants,
         prove_state_points,
@@ -5323,16 +5124,12 @@ def selftest() -> int:
         prove_splice_points,
         prove_form_points,
         prove_unlanded_advice,
-        prove_spelling_plant,
-        prove_untracked_spelling,
         prove_spelling_reach,
         prove_refused_index,
-        prove_ignored_term,
         prove_landed_choice,
         prove_immutability,
         prove_bullet_edit,
         prove_link_repair,
-        prove_ignored_path,
         prove_returned_ignore,
         prove_ignored_link,
         prove_record_link_plant,
