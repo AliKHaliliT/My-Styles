@@ -528,8 +528,8 @@ function proveUnlistedDocument() {
   }
 }
 
-// Rows the invariants proof inserts below the ledger's header, each with the finding it must raise; a row
-// whose finding is null must pass, and the review row among them must also be advised.
+// Rows the invariants proof inserts below the ledger's header, each with the finding its own line must raise; a
+// row whose finding is null must pass, and the review row among them must also be advised.
 const INVARIANT_PLANTS = [
   ["| Planted claim with a ghost holder. | `docs/GHOST-PLANTED.md` | listed cases |", "holder docs/GHOST-PLANTED.md is not a tracked file"],
   ['| Planted claim with a missing needle. | `AGENTS.md` "planted needle nobody wrote" | listed cases |', "does not contain 'planted needle nobody wrote'"],
@@ -537,11 +537,15 @@ const INVARIANT_PLANTS = [
   ["| Planted claim held by review under another rung. | review | impossible |", "a holder of review pairs only with the rung review"],
   ['| Planted claim with a file holder under the review rung. | `AGENTS.md` "Documentation index" | review |', "the rung review pairs only with a holder of review"],
   ["| Planted claim short of a cell. | review |", "three cells and none empty"],
+  ["| Planted claim with an empty cell. |  | listed cases |", "three cells and none empty"],
+  ["| Planted claim with a holder out of backticks. | AGENTS.md | listed cases |", "a holder is a tracked path in backticks"],
+  ["| Planted claim with a needle out of quotes. | `AGENTS.md` Documentation index | listed cases |", "a holder is a tracked path in backticks"],
   ["| Planted claim held by review. | review | review |", null],
   ['| Planted legal claim with a needle. | `AGENTS.md` "Documentation index" | listed cases |', null],
+  ["| Planted legal claim held by a whole file. | `AGENTS.md` | listed cases |", null],
 ];
 
-/** Each malformed or unbound row raises its finding, a legal row raises none, the review row is advised, and the bytes come back. */
+/** Each malformed or unbound row raises its finding at its own line, a legal row raises none, the review row is advised, a ledger without its header is reported, and the bytes come back. */
 function proveInvariantPlants() {
   const path = join(ROOT, "docs", "INVARIANTS.md");
   if (!existsSync(path)) {
@@ -558,10 +562,12 @@ function proveInvariantPlants() {
     const problems = all.filter((line) => !line.startsWith("  "));
     INVARIANT_PLANTS.forEach(([row, needle], offset) => {
       const where = `docs/INVARIANTS.md:${separator + 2 + offset}:`;
-      if (needle !== null) expect(problems, needle, `invariant plant ${JSON.stringify(row)}`);
+      if (needle !== null) expect(problems.filter((p) => p.startsWith(where)), needle, `invariant plant ${JSON.stringify(row)}`);
       else if (problems.some((p) => p.startsWith(where))) wrong(`the legal invariant row ${JSON.stringify(row)} was reported`);
     });
     expect(all, "held by review alone", "the review row");
+    writeFileSync(path, lines.filter((line) => line !== "| Claim | Held by | Rung |").join("\n"));
+    expect(audit(), "docs/INVARIANTS.md: no table under the header | Claim | Held by | Rung |", "a ledger without its header");
   } finally {
     writeFileSync(path, original);
   }

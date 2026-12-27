@@ -4058,8 +4058,8 @@ def prove_inherited_record() -> int:
     return failures
 
 
-# Rows the invariants proof inserts below the ledger's header, each with the finding it must raise; a
-# row whose finding is None must pass, and the review row among them must also be advised.
+# Rows the invariants proof inserts below the ledger's header, each with the finding its own line must raise;
+# a row whose finding is None must pass, and the review row among them must also be advised.
 INVARIANT_PLANTS = [
     ("| Planted claim with a ghost holder. | `docs/GHOST-PLANTED.md` | listed cases |", "holder docs/GHOST-PLANTED.md is not a tracked file"),
     ('| Planted claim with a missing needle. | `AGENTS.md` "planted needle nobody wrote" | listed cases |', "does not contain 'planted needle nobody wrote'"),
@@ -4067,13 +4067,17 @@ INVARIANT_PLANTS = [
     ("| Planted claim held by review under another rung. | review | impossible |", "a holder of review pairs only with the rung review"),
     ('| Planted claim with a file holder under the review rung. | `AGENTS.md` "Documentation index" | review |', "the rung review pairs only with a holder of review"),
     ("| Planted claim short of a cell. | review |", "three cells and none empty"),
+    ("| Planted claim with an empty cell. |  | listed cases |", "three cells and none empty"),
+    ("| Planted claim with a holder out of backticks. | AGENTS.md | listed cases |", "a holder is a tracked path in backticks"),
+    ("| Planted claim with a needle out of quotes. | `AGENTS.md` Documentation index | listed cases |", "a holder is a tracked path in backticks"),
     ("| Planted claim held by review. | review | review |", None),
     ('| Planted legal claim with a needle. | `AGENTS.md` "Documentation index" | listed cases |', None),
+    ("| Planted legal claim held by a whole file. | `AGENTS.md` | listed cases |", None),
 ]
 
 
 def prove_invariant_plants() -> int:
-    """Each malformed or unbound row raises its finding, a legal row raises none, the review row is advised, and the bytes come back."""
+    """Each malformed or unbound row raises its finding at its own line, a legal row raises none, the review row is advised, a ledger without its header is reported, and the bytes come back."""
     ledger = ROOT / "docs/INVARIANTS.md"
     if not ledger.exists():
         print("invariant plants skipped: no docs/INVARIANTS.md in this tree")
@@ -4089,7 +4093,7 @@ def prove_invariant_plants() -> int:
         for offset, (row, needle) in enumerate(INVARIANT_PLANTS):
             where = f"docs/INVARIANTS.md:{separator + 2 + offset}:"
             if needle is not None:
-                if not any(needle in p for p in problems):
+                if not any(needle in p for p in problems if p.startswith(where)):
                     failures += 1
                     print(f"WRONG: invariant plant {row!r} did not raise {needle!r}")
             elif any(p.startswith(where) for p in problems):
@@ -4098,6 +4102,8 @@ def prove_invariant_plants() -> int:
         if not any("held by review alone" in a for a in advice):
             failures += 1
             print("WRONG: the review row was not advised")
+        ledger.write_bytes("\n".join(line for line in lines if line != INVARIANTS_HEADER).encode("utf-8"))
+        failures += expect_finding(run(ROOT)[0], f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}", "a ledger without its header")
     finally:
         ledger.write_bytes(original)
     return failures

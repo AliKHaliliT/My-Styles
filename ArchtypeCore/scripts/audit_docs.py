@@ -18,6 +18,7 @@ check that cannot fire look identical.
 import ast
 import fnmatch
 import importlib.machinery
+import importlib.util
 import io
 import os
 import posixpath
@@ -2118,6 +2119,21 @@ DOCSTRING_PLANT = (
     "def bad_rhythm(a: int) -> int:\n"
     '    """Adds one.\n\n    Returns\n    -------\n    int\n    """\n'
     "    return a + 1\n\n\n"
+    "def crowded_header(a: int) -> int:\n"
+    '    """\n\n    Adds one.\n\n    """\n\n'
+    "    return a + 1\n\n\n"
+    "def crowded_opening(a: int) -> int:\n\n"
+    '    """\n    Adds one.\n\n    """\n\n'
+    "    return a + 1\n\n\n"
+    "def crowded_closing(a: int) -> int:\n\n"
+    '    """\n\n    Adds one.\n    """\n\n'
+    "    return a + 1\n\n\n"
+    "def crowded_body(a: int) -> int:\n\n"
+    '    """\n\n    Adds one.\n\n    """\n'
+    "    return a + 1\n\n\n"
+    "def crowded_quote(a: int) -> int:\n\n"
+    '    """\n\n    Adds one."""\n\n'
+    "    return a + 1\n\n\n"
     "class Holder:\n\n"
     '    """\n\n    Holds.\n\n    Attributes\n    ----------\n    seen : int\n        Declared.\n\n    ghost : int\n        Not declared.\n\n    """\n\n'
     "    seen: int = 0\n\n\n"
@@ -2137,6 +2153,11 @@ DOCSTRING_EXPECTS = (
     "only_parameters documents parameters ['a', 'b', 'c'] but its signature has ['a', 'b']",
     "only_parameters lists parameters without a type (b)",
     "bad_rhythm's docstring opens and closes with a triple quote alone on its line",
+    "crowded_header's docstring follows a blank line after the header",
+    "crowded_opening's docstring opens with a blank line after the triple quote",
+    "crowded_closing's docstring closes with a blank line before the triple quote",
+    "crowded_body's docstring is followed by a blank line before the body",
+    "crowded_quote's docstring opens and closes with a triple quote alone on its line",
     "Holder's Attributes section stands after two blank lines",
     "Holder documents attributes ['ghost'] that the class does not declare",
     "lists_unraised lists ['ValueError'] under Raises but its body raises [] by name",
@@ -2144,6 +2165,8 @@ DOCSTRING_EXPECTS = (
 )
 # A function in the plant whose raise is caught in its own body and whose section says None.; a finding naming it is a rule reading too much.
 DOCSTRING_SILENT = "guarded_raise"
+# Functions in the plant that each break one shape of the rhythm; a second finding on one is a shape read off the wrong line.
+DOCSTRING_ONCE = ("crowded_header", "crowded_opening", "crowded_closing", "crowded_body", "crowded_quote")
 
 UPSTREAM_HEAD = "# Upstream\n\nAligned to Planted at 0123456789ab.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\n"
 UPSTREAM_PARTS_TEXT = (
@@ -2342,8 +2365,8 @@ def prove_unlisted_document() -> int:
         (ROOT / rel).unlink(missing_ok=True)
 
 
-# Rows the invariants proof inserts below the ledger's header, each with the finding it must raise; a
-# row whose finding is None must pass, and the review row among them must also be advised.
+# Rows the invariants proof inserts below the ledger's header, each with the finding its own line must raise;
+# a row whose finding is None must pass, and the review row among them must also be advised.
 INVARIANT_PLANTS = [
     ("| Planted claim with a ghost holder. | `docs/GHOST-PLANTED.md` | listed cases |", "holder docs/GHOST-PLANTED.md is not a tracked file"),
     ('| Planted claim with a missing needle. | `AGENTS.md` "planted needle nobody wrote" | listed cases |', "does not contain 'planted needle nobody wrote'"),
@@ -2351,14 +2374,18 @@ INVARIANT_PLANTS = [
     ("| Planted claim held by review under another rung. | review | impossible |", "a holder of review pairs only with the rung review"),
     ('| Planted claim with a file holder under the review rung. | `AGENTS.md` "Documentation index" | review |', "the rung review pairs only with a holder of review"),
     ("| Planted claim short of a cell. | review |", "three cells and none empty"),
+    ("| Planted claim with an empty cell. |  | listed cases |", "three cells and none empty"),
+    ("| Planted claim with a holder out of backticks. | AGENTS.md | listed cases |", "a holder is a tracked path in backticks"),
+    ("| Planted claim with a needle out of quotes. | `AGENTS.md` Documentation index | listed cases |", "a holder is a tracked path in backticks"),
     ("| Planted claim held by review. | review | review |", None),
     ('| Planted legal claim with a needle. | `AGENTS.md` "Documentation index" | listed cases |', None),
+    ("| Planted legal claim held by a whole file. | `AGENTS.md` | listed cases |", None),
 ]
 
 
 @judged_by(check_invariants)
 def prove_invariant_plants() -> int:
-    """Each malformed or unbound row raises its finding, a legal row raises none, the review row is advised, and the bytes come back."""
+    """Each malformed or unbound row raises its finding at its own line, a legal row raises none, the review row is advised, a ledger without its header is reported, and the bytes come back."""
     ledger = ROOT / "docs/INVARIANTS.md"
     if not ledger.exists():
         print("invariant plants skipped: no docs/INVARIANTS.md in this tree")
@@ -2374,10 +2401,12 @@ def prove_invariant_plants() -> int:
         for offset, (row, needle) in enumerate(INVARIANT_PLANTS):
             where = f"docs/INVARIANTS.md:{separator + 2 + offset}:"
             if needle is not None:
-                failures += expect(problems, needle, f"invariant plant {row!r}")
+                failures += expect([p for p in problems if p.startswith(where)], needle, f"invariant plant {row!r}")
             elif any(p.startswith(where) for p in problems):
                 failures += wrong(f"the legal invariant row {row!r} was reported")
         failures += expect(advice, "held by review alone", "the review row")
+        ledger.write_bytes("\n".join(line for line in lines if line != INVARIANTS_HEADER).encode("utf-8"))
+        failures += expect(run()[0], f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}", "a ledger without its header")
     finally:
         ledger.write_bytes(original)
     return failures
@@ -3062,7 +3091,7 @@ def prove_upstream_plants() -> int:
 
 @judged_by(check_docstrings)
 def prove_docstring_plants() -> int:
-    """Each decidable docstring rule fires against one planted source file, and a raise caught in its own body is left alone."""
+    """Each decidable docstring rule fires against one planted source file, a function that breaks one shape of the rhythm raises that finding alone, and a raise caught in its own body is left alone."""
     roots = python_roots()
     if not roots:
         print("docstring plants skipped: no package root in this tree")
@@ -3072,6 +3101,7 @@ def prove_docstring_plants() -> int:
     try:
         problems = run()[0]
         failures = sum(expect(problems, needle, "the docstring plant") for needle in DOCSTRING_EXPECTS)
+        failures += sum(expect_once(problems, f" {name}'s docstring ", "the docstring plant") for name in DOCSTRING_ONCE)
         if any(DOCSTRING_SILENT in p for p in problems):
             failures += wrong(f"a raise caught in its own body was reported: {[p for p in problems if DOCSTRING_SILENT in p]}")
         return failures
@@ -3111,7 +3141,7 @@ def prove_layout_plants() -> int:
 
 @judged_by(check_layout)
 def prove_src_shape() -> int:
-    """A loose module under src/ is reported, where the tree has a src/ layout."""
+    """A loose module under src/ is reported, and so is a second package directory there, where the tree has a src/ layout."""
     src = ROOT / "src"
     if not src.is_dir():
         print("src plant skipped: this tree has no src/ layout")
@@ -3119,9 +3149,16 @@ def prove_src_shape() -> int:
     loose = src / "loose_planted.py"
     loose.write_text("loose = 1\n", encoding="utf-8")
     try:
-        return expect(run()[0], "src/: holds loose modules (loose_planted.py)", "the loose module plant")
+        failures = expect(run()[0], "src/: holds loose modules (loose_planted.py)", "the loose module plant")
     finally:
         loose.unlink()
+    held = len(python_roots())
+    second = src / "planted_second"
+    second.mkdir()
+    try:
+        return failures + expect(run()[0], f"src/: holds {held + 1} package directories", "the plant of a second package directory")
+    finally:
+        second.rmdir()
 
 
 @judged_by(check_version_story)
@@ -4024,6 +4061,43 @@ def prove_installed_root() -> int:
 
 
 @judged_by(check_import_graph)
+def prove_unplaced_root() -> int:
+    """A root the graph is built for and no directory in the tree or on the import path matches is reported by name.
+
+    The plant is a package in a folder of the proof's own making. The import path does not name
+    the folder and the interpreter is told it already holds the package, so the graph library
+    finds the root where the audit's search of the tree and the import path finds none, as with a
+    root only a finder of its own knows. The project file is borrowed and restored, and the
+    interpreter forgets the package.
+    """
+    pyproject = ROOT / "pyproject.toml"
+    if not pyproject.exists() or "root_packages" not in pyproject.read_text(encoding="utf-8", errors="replace"):
+        print("unplaced root plant skipped: pyproject.toml names no importlinter root_packages")
+        return 0
+    try:
+        import grimp  # noqa: F401  # the plant needs the library the check itself needs
+    except ImportError:
+        print("unplaced root plant skipped: the graph library is not installed")
+        return 0
+    name = "planted_unplaced"
+    original = pyproject.read_bytes()
+    with tempfile.TemporaryDirectory() as scratch:
+        door = Path(scratch) / name / "__init__.py"
+        door.parent.mkdir()
+        door.write_text("", encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(name, door, submodule_search_locations=[str(door.parent)])
+        if spec is None:
+            return wrong("the planted package could not be described to the interpreter")
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        try:
+            pyproject.write_bytes(re.sub(rb"root_packages = \[", b'root_packages = ["' + name.encode() + b'", ', original, count=1))
+            return expect(run()[0], f"{name}: named as an import-linter root, yet no directory in the tree or on the import path matches it", "a root the import path does not hold")
+        finally:
+            del sys.modules[name]
+            pyproject.write_bytes(original)
+
+
+@judged_by(check_import_graph)
 def prove_hidden_directory() -> int:
     """A bare grouping directory below a door is invisible to the graph reader, so the coverage check names it with its remedy.
 
@@ -4215,6 +4289,7 @@ def selftest() -> int:
         prove_disposition,
         prove_anchors,
         prove_installed_root,
+        prove_unplaced_root,
         prove_hidden_directory,
         prove_ignore_plant,
         prove_stale_branch,
