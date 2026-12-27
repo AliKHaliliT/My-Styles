@@ -520,23 +520,25 @@ def check_action_pins(problems: list[str], root: Path) -> None:
 
 
 def prove_action_pins() -> int:
-    """A planted tag and a planted pin without its version each raise their finding, and the plant leaves."""
-    failures = 0
-    for rel, content, needle in (
-        (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n", ".github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move"),
-        (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n", ".github/workflows/PLANTED.yml:6: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 names its commit and not its version"),
-    ):
-        target = ROOT / rel
-        target.write_text(content, encoding="utf-8")
-        try:
-            problems: list[str] = []
-            check_action_pins(problems, ROOT)
-            if not any(needle in p for p in problems):
-                print(f"WRONG: plant {rel} did not raise {needle!r}")
-                failures += 1
-        finally:
-            target.unlink()
-    return failures
+    """A pin with its version raises nothing in each form a version comment takes, and neither does a local action, a container image, a file that is no workflow, a folder named like one or a tree without workflows; a tag, a tag under a step's name, a pin without its version, a pin one character too long and a tag in a workflow named .yaml each raise their one finding."""
+    head = "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n"
+    pin = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+    flow = ".github/workflows/planted.yml"
+    plants: list[Plant] = [
+        ({flow: f"{head}      - uses: actions/checkout@{pin} # v7\n"}, None),
+        ({flow: f"{head}      - uses: actions/checkout@{pin} #v7\n"}, None),
+        ({flow: f"{head}      - uses: actions/checkout@{pin} # 7.0.1\n"}, None),
+        ({flow: f"{head}      - uses: ./.github/actions/local\n      - uses: docker://alpine:3\n"}, None),
+        ({".github/workflows/NOTES.md": "      - uses: actions/checkout@v7\n"}, None),
+        ({".github/workflows/kept.yml/inner.txt": "      - uses: actions/checkout@v7\n"}, None),
+        ({"README.md": "A tree with no workflows.\n"}, None),
+        ({flow: f"{head}      - uses: actions/checkout@v7\n"}, f"{flow}:6: actions/checkout@v7 is pinned by a name that can move"),
+        ({flow: f"{head}      - name: Checkout\n        uses: actions/checkout@v7\n"}, f"{flow}:7: actions/checkout@v7 is pinned by a name that can move"),
+        ({flow: f"{head}      - uses: actions/checkout@{pin}\n"}, f"{flow}:6: actions/checkout@{pin} names its commit and not its version"),
+        ({flow: f"{head}      - uses: actions/checkout@{pin}0 # v7\n"}, f"{flow}:6: actions/checkout@{pin}0 is pinned by a name that can move"),
+        ({".github/workflows/planted.yaml": f"{head}      - uses: actions/checkout@v7\n"}, ".github/workflows/planted.yaml:6: actions/checkout@v7 is pinned by a name that can move"),
+    ]
+    return misjudged(plants, check_action_pins)
 
 
 def seat_folders(root: Path) -> list[str]:
@@ -671,7 +673,7 @@ def check_tools(problems: list[str], root: Path, tools: list[str]) -> None:
 
 
 def prove_tools() -> int:
-    """A legal tool raises nothing, and a reader of a program or of a file that does not say UTF-8 and replace, a speak_utf8 that is changed or gone, an entry that prints first and a tool that is missing each raise their finding."""
+    """A legal tool raises nothing, and a reader of a program or of a file that does not say UTF-8 and replace, a speak_utf8 that is changed or gone, an entry that is missing, empty or opens with anything but that call, and a tool that is missing each raise their finding."""
     source = Path(__file__).read_text(encoding="utf-8", errors="replace")
     own = function_named(ast.parse(source), "speak_utf8")
     speaker = (ast.get_source_segment(source, own) if own is not None else None) or ""
@@ -704,6 +706,12 @@ def prove_tools() -> int:
     ]
     plants += [(legal.replace(f"read_text({held})", f"read_text({said})"), strict) for said in ("", 'encoding="utf-8"', 'errors="replace"', 'errors="replace", encoding="latin-1"', 'errors="strict", encoding="utf-8"', 'errors="ignore", encoding="utf-8"')]
     plants.append((legal.replace('Path("x").read_text', "other.read_text"), None))
+    # A main that is missing, that holds its docstring alone, or that opens with anything but the call itself, does not speak first.
+    plants += [(legal.replace("def main() -> int:", "def other() -> int:"), late), (legal[: legal.index("    speak_utf8()\n")], late)]
+    plants += [(legal.replace("    speak_utf8()\n", opening), late) for opening in ("    if sys.argv:\n        speak_utf8()\n", "    speak_utf8\n", "    other.speak_utf8()\n")]
+    # A reader whose words are no constants says neither word. A call of the subprocess module that runs no program is not judged, and neither is a runner that some other object carries.
+    plants.append((legal.replace(f"read_text({held})", "read_text(errors=MODE, encoding=NAME)"), strict))
+    plants += [(legal.replace("    speak_utf8()\n    return", f"    speak_utf8()\n    {call}\n    return"), None) for call in ('subprocess.list2cmdline(["x"], text=True)', 'other.inner.run(["x"], text=True)')]
     # The names are written out here, so a name dropped from the rule's own list is a plant that stops firing.
     plants += [(legal.replace("subprocess.run(", f"subprocess.{runner}(").replace(reader, "text=True"), unnamed) for runner in ("run", "Popen", "check_output", "check_call", "call")]
     failures = 0
@@ -778,7 +786,8 @@ def prove_fields() -> int:
         root = Path(scratch)
         (root / FIELD_STUDY).mkdir(parents=True)
         (root / FIELD_LIST).parent.mkdir(parents=True)
-        (root / FIELD_STUDY / "03-first.md").write_text("# Study. First\n\n## A field\n\nText.\n", encoding="utf-8")
+        # A heading a level below a field's own is no field, so the list owes it no row.
+        (root / FIELD_STUDY / "03-first.md").write_text("# Study. First\n\n## A field\n\nText.\n\n### A heading below it\n\nText.\n", encoding="utf-8")
         (root / FIELD_STUDY / "04-second.md").write_text("# Study. Second\n\n## Another | field\n\nText.\n", encoding="utf-8")
         # A heading in a file of the study that is no chain file is no field, so the list owes it no row.
         (root / FIELD_STUDY / "02-findings.md").write_text("# Study. Findings\n\n## What was found\n", encoding="utf-8")

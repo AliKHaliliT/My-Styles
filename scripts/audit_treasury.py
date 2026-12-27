@@ -240,9 +240,9 @@ def judged(text: str, shared: dict[str, list[str]]) -> list[str]:
 
 
 def prove_reader() -> int:
-    """The bold reader joins a wrap, drops a short name and trailing punctuation, and stops at a blank line."""
-    sample = "a **wrapped\nname** here, **it** and **two.**\n\n**open\n\n**closed**"
-    if bold_names(sample) == {"wrapped name", "two", "closed"}:
+    """The bold reader joins a wrap, one that opens behind a whole name on its line included, drops a short name and trailing punctuation, and stops at a blank line."""
+    sample = "a **first** and a **wrapped\nname** here, **it** and **two.**\n\n**open\n\n**closed**"
+    if bold_names(sample) == {"first", "wrapped name", "two", "closed"}:
         return 0
     print("WRONG: the bold reader mishandles a wrap, a short name, trailing punctuation or an unpaired marker")
     return 1
@@ -272,6 +272,31 @@ def prove_splice_advice() -> int:
         record.unlink()
 
 
+def prove_run() -> int:
+    """A run over a treasury of the proof's own making holds its index to its findings: a shared name with no row and a row no two studies share are each reported, the second at its own line, a research record's bold names are no findings, and the index that lists the one shared name passes with a line of prose under its table."""
+    head = f"# Index\n\n{HEADER}\n| --- | --- | --- |\n"
+    row = render_row("shared name", ["0001", "0002"], "same")
+    studies = (("0001-first/01-research.md", "**only research**\n"), ("0001-first/02-findings.md", "**shared name** and **first alone**\n"), ("0002-second/01-research.md", "**only research**\n"), ("0002-second/02-findings.md", "**shared name**\n"))
+    with tempfile.TemporaryDirectory() as scratch:
+        treasury = Path(scratch) / "treasury"
+        for rel, text in studies:
+            (treasury / rel).parent.mkdir(parents=True, exist_ok=True)
+            (treasury / rel).write_text(text, encoding="utf-8")
+        index = treasury / INDEX_NAME
+        index.write_text(head, encoding="utf-8")
+        lacking, _, count = run(treasury)
+        index.write_text(f"{head}{render_row('ghost name', ['0001', '0002'], 'same')}\n{row}\n", encoding="utf-8")
+        stale = run(treasury)[0]
+        index.write_text(f"{head}{row}\n\nA line of prose under the table.\n", encoding="utf-8")
+        sound = run(treasury)[0]
+    failures = expect(lacking, "lacks a row for `shared name`", "an index without the row of a shared name")
+    failures += expect(stale, f"{INDEX_REL}:5 lists `ghost name`", "a row no two studies share")
+    if len(lacking) != 1 or count != 1 or len(stale) != 1 or sound:
+        print(f"WRONG: over a treasury of two studies that share one name, the bare index raised {lacking}, the one with a stale row {stale} and the sound one {sound}, and {count} name(s) were counted shared")
+        failures += 1
+    return failures
+
+
 def prove_red_exit() -> int:
     """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
     with tempfile.TemporaryDirectory() as scratch:
@@ -287,8 +312,8 @@ def prove_red_exit() -> int:
 
 
 def selftest() -> int:
-    """Every check fires on a planted defect and stays silent on a sound index, and a run that finds something ends with a failing status."""
-    failures = prove_reader() + prove_splice_advice() + prove_red_exit()
+    """Every check fires on a planted defect and stays silent on a sound index, a run holds a treasury's index to its findings, and a run that finds something ends with a failing status."""
+    failures = prove_reader() + prove_splice_advice() + prove_run() + prove_red_exit()
     shared = shared_names(TREASURY)
     if len(shared) < 2:
         print("WRONG: fewer than two shared names in the treasury; the plants need two rows")
