@@ -315,7 +315,7 @@ def check_tools(problems: list[str], root: Path, requirements: list[dict[str, An
             problems.append(f"{TOOLS}: {label} is written twice; a tool has one line and one version")
         written.add(label)
         check_tool(problems, tool, label)
-    run = {tool for entry in requirements for tool in entry.get("tools", []) if isinstance(entry.get("tools"), list) and isinstance(tool, str)}
+    run = {tool for entry in requirements if isinstance(entry.get("tools"), list) for tool in entry["tools"] if isinstance(tool, str)}
     problems.extend(f"{BRIEF}: a requirement's test runs {tool}, which {TOOLS} does not write down" for tool in sorted(run - written))
     problems.extend(f"{TOOLS}: {tool} is written and no requirement's test runs it; a tool that left the design leaves the ledger" for tool in sorted(written - run))
     release = ledger.get("release")
@@ -438,9 +438,15 @@ LEGAL = {
     "tests/conftest.py": 'pytest_plugins = ["design_harness"]\n',
     "tests/design/test_part.py": CHECK,
     HARNESS: "# The harness.\n",
+    "scripts/cut_release.py": "# The release tool.\n",
     "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["scripts"]\n',
 }
-UPSTREAM = "# Upstream\n\nAligned to Planted at `0123456789ab`.\n\n## Open\n\n"
+ALIGNMENT = "Aligned to Planted at `0123456789ab`."
+UPSTREAM = f"# Upstream\n\n{ALIGNMENT}\n\n## Open\n\n"
+# The headings of a release record and its package are written out here, so a heading dropped from the rule's own
+# list, or a digit from what a package may hold, is a plant that stops firing.
+HEADINGS = ("## What was sent", "## What the checks showed", "## What they do not show")
+PACKAGE = "a1" * 32
 Step = tuple[str, ...]
 
 
@@ -474,25 +480,45 @@ def brief_plants() -> list[tuple[str | None, tuple[Step, ...]]]:
         ("brief.toml: missing", (("delete", BRIEF),)),
         ("does not parse as TOML", (write(BRIEF, "[[requirement\n"),)),
         ("states no requirement", (write(BRIEF, ""),)),
-        ("has no id", (swap(BRIEF, 'id = "R1"\n', ""),)),
+        ("requirement 1 has no id", (swap(BRIEF, 'id = "R1"\n', ""),)),
+        ("requirement 1 has no id", (swap(BRIEF, 'id = "R1"', 'id = ["R1"]'),)),
+        ("states no requirement", (write(BRIEF, 'requirement = ["words"]\n'),)),
         ("does not state its demand", (swap(BRIEF, "at most 5 mm long.", "at most 5 mm long"),)),
         ("does not state its demand", (swap(BRIEF, 'states = "The part is at most 5 mm long."\n', ""),)),
         ("names no measure", (swap(BRIEF, 'measure = "length_mm"', 'measure = "Length"'),)),
+        ("names no measure", (swap(BRIEF, 'measure = "length_mm"', 'measure = "length_mm!"'),)),
+        ("names no measure", (swap(BRIEF, 'measure = "length_mm"\n', ""),)),
+        (None, (write(BRIEF, second({"measure": "w"})), write("tests/design/test_part.py", SECOND_CHECK), write(MEASURES, SECOND_ACCEPTED.replace("width_mm", "w")))),
         ("gives its measure no unit", (swap(BRIEF, 'unit = "mm"\n', ""),)),
+        ("gives its measure no unit", (swap(BRIEF, 'unit = "mm"', 'unit = " "'),)),
         ("does not say what a pass does not show", (swap(BRIEF, 'does_not_show = "That the built part is that long."\n', ""),)),
         ("does not list the tools", (swap(BRIEF, 'tools = ["ruler"]\n', ""),)),
+        ("does not list the tools", (swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", ""]'),)),
+        ("does not list the tools", (swap(BRIEF, 'tools = ["ruler"]', "tools = 5"),)),
         ("has no limit", (swap(BRIEF, "at_most = 5.0\n", ""),)),
         ("a limit is a number", (swap(BRIEF, "at_most = 5.0", 'at_most = "5.0"'),)),
         ("a limit is a number", (swap(BRIEF, "at_most = 5.0", "at_most = true"),)),
+        ("writes at_least as", (swap(BRIEF, "at_most = 5.0", 'at_least = "1.0"\nat_most = 5.0'),)),
+        (None, (swap(BRIEF, "at_most = 5.0", "at_most = 5"),)),
         ("sets at_least above at_most", (swap(BRIEF, "at_most = 5.0", "at_least = 6.0\nat_most = 5.0"),)),
         (None, (swap(BRIEF, "at_most = 5.0", "at_least = 1.0\nat_most = 5.0"),)),
+        (None, (swap(BRIEF, "at_most = 5.0", "at_least = 4.0\nat_most = 4.0"),)),
         ("does not say how closely a rerun repeats", (swap(BRIEF, "repeats_within = 0.001\n", ""),)),
         ("does not say how closely a rerun repeats", (swap(BRIEF, "repeats_within = 0.001", "repeats_within = -1.0"),)),
+        (None, (swap(BRIEF, "repeats_within = 0.001", "repeats_within = 0"),)),
         ("names no test", (swap(BRIEF, "tests/design/test_part.py::", "tests/src/test_part.py::"),)),
+        ("names no test", (swap(BRIEF, "tests/design/test_part.py::", "tests/design/.py::"),)),
+        ("names no test", (swap(BRIEF, "::test_the_part_is_short_enough", "::test_"),)),
+        ("names no test", (swap(BRIEF, '::test_the_part_is_short_enough"', '::test_the_part_is_short_enough!"'),)),
+        (None, (write("tests/design/Sub2/test_Part2.py", "def test_The_part_2(held):\n    held.measure(4.0)\n"), ("delete", "tests/design/test_part.py"), swap(BRIEF, "tests/design/test_part.py::test_the_part_is_short_enough", "tests/design/Sub2/test_Part2.py::test_The_part_2"))),
+        (None, (write("tests/design/test_part.py", "def helper():\n    return 4.0\n\n\n" + CHECK),)),
         ("no such function stands at the top", (swap(BRIEF, "::test_the_part_is_short_enough", "::test_the_part_is_absent"),)),
         ("plants no break", (swap(BRIEF, 'broken = { file = "design/part.toml", find = "length_mm = 4.0", put = "length_mm = 9.0" }\n', ""),)),
+        *(("plants no break", (swap(BRIEF, f'{key} = "{value}"', f"{key} = 1"),)) for key, value in (("file", "design/part.toml"), ("find", "length_mm = 4.0"), ("put", "length_mm = 9.0"))),
         ("a break is planted in a file under design/", (swap(BRIEF, 'file = "design/part.toml"', 'file = "pyproject.toml"'),)),
+        ("a break is planted in a file under design/", (swap(BRIEF, 'file = "design/part.toml"', 'file = "design/absent.toml"'),)),
         ("stands 0 time(s)", (swap(BRIEF, 'find = "length_mm = 4.0"', 'find = "length_mm = 7.0"'),)),
+        ("stands 0 time(s)", (swap(BRIEF, 'find = "length_mm = 4.0"', 'find = ""'),)),
         ("stands 2 time(s)", (write("design/part.toml", line + line),)),
         ("changes nothing", (swap(BRIEF, 'put = "length_mm = 9.0"', 'put = "length_mm = 4.0"'),)),
         ("share the id", (write(BRIEF, second({"id": "R1"})), write("tests/design/test_part.py", SECOND_CHECK), write(MEASURES, SECOND_ACCEPTED))),
@@ -509,11 +535,18 @@ def tree_plants() -> list[tuple[str | None, tuple[Step, ...]]]:
         ("holds no tracked file", (("untrack", "design/part.toml"),)),
         ("is not text; the design lives", (("track", "design/part.bin"),)),
         ("is tracked and is not text", (("track", "part.bin"),)),
+        ("is tracked and is not text", (("track", "part.latin"),)),
+        (None, (("track", "apps/client/AGENTS.md"), ("track", "apps/client/inner.bin"))),
+        ("apps/part.bin: is tracked and is not text", (("track", "apps/client/AGENTS.md"), ("track", "apps/part.bin"))),
+        ("edition/overlay/part.bin: is tracked and is not text", (("track", "edition/overlay/AGENTS.md"), ("track", "edition/overlay/part.bin"))),
+        ("docs/kept/part.bin: is tracked and is not text", (("track", "docs/kept/AGENTS.md"), ("track", "docs/kept/part.bin"))),
         (None, (("track", "util_resources/readme/part.bin"),)),
         ("is tracked under build/", (("track", "build/part.toml"),)),
         ("does not ignore build/", (write(".gitignore", "dist/\n"),)),
         ("scripts/design_harness.py: missing", (("delete", HARNESS),)),
         ("does not name design_harness", (write("tests/conftest.py", 'pytest_plugins = ["another"]\n'),)),
+        ("does not name design_harness", (write("tests/conftest.py", 'other_plugins = ["design_harness"]\n'),)),
+        (None, (write("tests/conftest.py", 'import sys\n\nsys.dont_write_bytecode = True\npytest_plugins = ["design_harness"]\n'),)),
         ("does not name design_harness", (("delete", "tests/conftest.py"),)),
         ("pythonpath does not hold scripts", (write("pyproject.toml", '[tool.pytest.ini_options]\npythonpath = ["src"]\n'),)),
     ]
@@ -524,13 +557,16 @@ def ledger_plants() -> list[tuple[str | None, tuple[Step, ...]]]:
     later = '\n[[accepted]]\nmeasure = "length_mm"\nvalue = 4.5\non = "2026-02-03"\nreason = "The part was lengthened."\n'
     return [
         ("measures.toml: missing", (("delete", MEASURES),)),
-        ("does not name a measure and a number", (swap(MEASURES, "value = 4.0\n", ""),)),
+        ("entry 1 does not name a measure and a number", (swap(MEASURES, "value = 4.0\n", ""),)),
+        ("entry 1 does not name a measure and a number", (write(MEASURES, 'accepted = ["words"]\n'),)),
+        ("does not name a measure and a number", (swap(MEASURES, 'measure = "length_mm"\n', ""),)),
         ("does not name a measure and a number", (swap(MEASURES, "value = 4.0", 'value = "4.0"'),)),
         ("with no reason", (swap(MEASURES, 'reason = "First measured."\n', ""),)),
         ("does not say the day", (swap(MEASURES, 'on = "2026-01-02"', 'on = "the second"'),)),
         ("before the entry above it", (write(MEASURES, ACCEPTED + later.replace("2026-02-03", "2025-12-31")),)),
         ("holds no accepted value for", (swap(MEASURES, 'measure = "length_mm"', 'measure = "width_mm"'),)),
         ("outside the limits", (write(MEASURES, ACCEPTED + later.replace("4.5", "9.0")),)),
+        ("outside the limits", (swap(BRIEF, "at_most = 5.0", "at_least = 4.5\nat_most = 5.0"),)),
         ("an entry main already holds was changed", (swap(MEASURES, "value = 4.0", "value = 4.1"),)),
         ("an entry main already holds was changed", (write(MEASURES, later.lstrip("\n")),)),
         (None, (write(MEASURES, ACCEPTED + later),)),
@@ -541,15 +577,20 @@ def ledger_plants() -> list[tuple[str | None, tuple[Step, ...]]]:
         ("a tool is a program or a library", (swap(TOOLS, 'kind = "library"', 'kind = "service"'),)),
         ("no distribution", (swap(TOOLS, 'distribution = "ruler"\n', ""),)),
         ("does not write down", (swap(TOOLS, 'name = "ruler"', 'name = "caliper"'),)),
+        ("does not write down", (write(TOOLS, 'tool = ["words"]\n' + RELEASE_TABLE),)),
         ("no requirement's test runs it", (write(TOOLS, RULER + "\n" + GAUGE + RELEASE_TABLE),)),
         ("is written twice", (write(TOOLS, RULER + "\n" + RULER + RELEASE_TABLE),)),
         (None, (write(TOOLS, RULER + "\n" + GAUGE + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
         ("no command to find it by", (write(TOOLS, RULER + "\n" + GAUGE.replace('commands = ["gauge"]\n', "") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
+        *(("no command to find it by", (write(TOOLS, RULER + "\n" + GAUGE.replace('commands = ["gauge"]', f"commands = {commands}") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))) for commands in ('"gauge"', "[]", '[""]')),
         ("does not list under version_arguments", (write(TOOLS, RULER + "\n" + GAUGE.replace('version_arguments = ["--version"]\n', "") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
+        ("does not list under version_arguments", (write(TOOLS, RULER + "\n" + GAUGE.replace('version_arguments = ["--version"]', "version_arguments = [1]") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
         ("has no version_pattern", (write(TOOLS, RULER + "\n" + GAUGE.replace('version_pattern = "gauge (\\\\d+)"\n', "") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
         ("does not compile", (write(TOOLS, RULER + "\n" + GAUGE.replace("gauge (\\\\d+)", "gauge (") + RELEASE_TABLE), swap(BRIEF, 'tools = ["ruler"]', 'tools = ["ruler", "gauge"]'))),
         ("gives no checks command", (swap(TOOLS, 'checks = ["python", "check.py", "{report}"]\n', ""),)),
         ("gives no checks command", (swap(TOOLS, '"check.py", "{report}"]', '"check.py"]'),)),
+        ("gives no checks command", (swap(TOOLS, 'checks = ["python", "check.py", "{report}"]', 'checks = "python check.py {report}"'),)),
+        ("gives no checks command", (swap(TOOLS, '"check.py", "{report}"]', '5, "{report}"]'),)),
         ("gives no package command", (swap(TOOLS, '"package.py", "{destination}"]', '"package.py"]'),)),
         ("gives no package command", (swap(TOOLS, RELEASE_TABLE, ""),)),
     ]
@@ -559,18 +600,30 @@ def record_plants() -> list[tuple[str | None, tuple[Step, ...]]]:
     """The plants against a release record, and against the design tools of an aligned project."""
     aligned = (write("docs/UPSTREAM.md", UPSTREAM), ("commit", "Align the project"))
     edited = swap(HARNESS, "# The harness.", "# The harness, edited.")
+    read = (ALIGNMENT.replace("`", ""), ALIGNMENT.rstrip("."), "Aligned to Planted at `0123456`.", f"Aligned to Planted at `{'0123456789' * 4}`.")
+    unread = ("Aligned to Planted at `012345`.", f"It was {ALIGNMENT}", f"{ALIGNMENT} And more.", "Aligned to  at `0123456789ab`.")
     return [
         ("has no line that reads Approved by", (swap(RECORD, "Approved by: A Person\n", ""),)),
         ("has no line that reads Approved by", (swap(RECORD, "Approved by: A Person", "Approved by: <name>"),)),
         ("has no line that reads Approved by", (swap(RECORD, "Approved by: A Person", "Approved by: "),)),
+        *(("has no line that reads Approved by", (swap(RECORD, "Approved by: A Person", f"Approved by: {name}"),)) for name in ("<A Person", ">A Person", "[A Person", "]A Person", "{A Person", "}A Person", "A<Person", "A>Person", "A[Person", "A]Person", "A{Person", "A}Person")),
+        (None, (swap(RECORD, "Approved by: A Person", "Approved by: A"),)),
+        *((f"has no line that reads {name}", (swap(RECORD, f"{name}: ", f" {name}: "),)) for name in ("Date", "Commit", "Package", "Approved by")),
+        ("has no line that reads Date", (swap(RECORD, "Date: 2026-01-02", "Date: 2026-01-02 or so"),)),
+        ("has no line that reads Commit", (swap(RECORD, "\nPackage: ", " or so\nPackage: "),)),
+        ("has no line that reads Package", (swap(RECORD, "\nApproved by: ", " or so\nApproved by: "),)),
         ("which this history does not hold", (("recommit", RECORD),)),
         ("has no line that reads Commit", (swap(RECORD, "Commit: ", "Commit: main "),)),
-        ("has no line that reads Package", (swap(RECORD, "Package: " + "ab" * 32, "Package: " + "ab" * 31),)),
+        ("has no line that reads Package", (swap(RECORD, f"Package: {PACKAGE}", f"Package: {PACKAGE[:-2]}"),)),
         ("has no line that reads Date", (swap(RECORD, "Date: 2026-01-02\n", ""),)),
         ("another day in its name", (swap(RECORD, "Date: 2026-01-02", "Date: 2026-01-03"),)),
-        *((f"has no section headed {section}", (swap(RECORD, section, section.replace("## ", "### ")),)) for section in RELEASE_SECTIONS),
+        *((f"has no section headed {section}", (swap(RECORD, section, section.replace("## ", "### ")),)) for section in HEADINGS),
         ("differs from what it was at this project's commit", (*aligned, edited)),
         ("differs from what it was at this project's commit", (*aligned, swap("scripts/audit_design.py", "import ast\n", "import ast  # edited\n"))),
+        ("differs from what it was at this project's commit", (*aligned, swap("scripts/cut_release.py", "# The release tool.", "# The release tool, edited."))),
+        *(("differs from what it was at this project's commit", (write("docs/UPSTREAM.md", UPSTREAM.replace(ALIGNMENT, line)), ("commit", "Align the project"), edited)) for line in read),
+        *((None, (write("docs/UPSTREAM.md", UPSTREAM.replace(ALIGNMENT, line)), ("commit", "Align the project"), edited)) for line in unread),
+        (None, (edited, ("commit", "A change before the alignment"), *aligned)),
         (None, (write("docs/UPSTREAM.md", UPSTREAM + f"### 2026-01-03 A repair carried\n\nIt changes {HARNESS}.\n"), ("commit", "Align the project"), edited)),
         (None, aligned),
         (None, (edited,)),
@@ -596,7 +649,7 @@ def scratch_project(project: Path) -> str:
         scratch_git(project, "config", key, value)
     scratch_git(project, "add", "-A")
     scratch_git(project, "commit", "-q", "-m", "The project")
-    record = f"# The first article\n\nDate: 2026-01-02\nCommit: {scratch_git(project, 'rev-parse', 'HEAD')}\nPackage: {'ab' * 32}\nApproved by: A Person\n\n" + "".join(f"{section}\n\nSaid.\n\n" for section in RELEASE_SECTIONS)
+    record = f"# The first article\n\nDate: 2026-01-02\nCommit: {scratch_git(project, 'rev-parse', 'HEAD')}\nPackage: {PACKAGE}\nApproved by: A Person\n\n" + "".join(f"{section}\n\nSaid.\n\n" for section in HEADINGS)
     (project / RECORD).parent.mkdir(parents=True)
     (project / RECORD).write_text(record.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
     scratch_git(project, "add", "-A")
@@ -619,7 +672,7 @@ def take(project: Path, step: Step) -> None:
         path.unlink()
     elif kind == "track":
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"length_mm = 4.0\n" if path.suffix == ".toml" else b"\x00\x01\x02 not text")
+        path.write_bytes({".toml": b"length_mm = 4.0\n", ".latin": b"\xff\xfe, which is no UTF-8\n"}.get(path.suffix, b"\x00\x01\x02 not text"))
         scratch_git(project, "add", "-f", step[1])
     elif kind == "untrack":
         scratch_git(project, "rm", "-q", "--cached", step[1])
@@ -677,6 +730,24 @@ def prove_unrun(project: Path, legal: str) -> int:
     return failures
 
 
+def prove_remote_base(project: Path, legal: str) -> int:
+    """Where the checkout holds no branch named main and knows the remote's, the measures ledger is held to that one."""
+    scratch_git(project, "branch", "-m", "main", "trunk")
+    scratch_git(project, "update-ref", "refs/remotes/origin/main", legal)
+    try:
+        take(project, swap(MEASURES, "value = 4.0", "value = 4.1"))
+        problems = audit(project)
+    finally:
+        scratch_git(project, "update-ref", "-d", "refs/remotes/origin/main")
+        scratch_git(project, "branch", "-m", "trunk", "main")
+        scratch_git(project, "reset", "-q", "--hard", legal)
+        scratch_git(project, "clean", "-fdqx")
+    if any("an entry main already holds was changed" in problem for problem in problems):
+        return 0
+    print(f"WRONG: with no branch named main and the remote's main known, a changed entry of the measures ledger raised {problems[:2]}")
+    return 1
+
+
 def prove_red_exit() -> int:
     """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
     with tempfile.TemporaryDirectory(prefix="design-audit-", ignore_cleanup_errors=True) as scratch:
@@ -692,13 +763,13 @@ def prove_red_exit() -> int:
 
 
 def selftest() -> int:
-    """Prove each rule fires against a planted defect in a project of the selftest's own making, stays silent on the legal project, and ends a run that finds something with a failing status."""
+    """Prove each rule fires against a planted defect in a project of the selftest's own making, stays silent on the legal project and on each legal shape that looks like a defect, holds the measures ledger to the remote's main where the checkout has no main of its own, and ends a run that finds something with a failing status."""
     plants: list[tuple[str | None, tuple[Step, ...]]] = [(None, ()), *brief_plants(), *tree_plants(), *ledger_plants(), *record_plants()]
     with tempfile.TemporaryDirectory(prefix="design-audit-", ignore_cleanup_errors=True) as scratch:
         project = Path(scratch) / "project"
         project.mkdir()
         legal = scratch_project(project)
-        failures = sum(prove(project, legal, needle, steps) for needle, steps in plants) + prove_unrun(project, legal) + prove_red_exit()
+        failures = sum(prove(project, legal, needle, steps) for needle, steps in plants) + prove_unrun(project, legal) + prove_remote_base(project, legal) + prove_red_exit()
     if failures:
         print(f"{failures} rule(s) do not work")
         return 1
