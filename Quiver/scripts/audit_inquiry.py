@@ -15,7 +15,9 @@ never fires and a check that cannot fire look identical.
 """
 
 import ast
+import contextlib
 import fnmatch
+import functools
 import io
 import os
 import posixpath
@@ -24,7 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, date, datetime, timedelta
@@ -210,7 +212,8 @@ LEGAL_FLOORS = tuple(standing for standing in STANDING_RANK if standing != "retr
 # any whitespace is read there, because a pin the matcher skips is a run the audit never holds.
 PIN = re.compile(r"arrows/([a-z0-9-]+)\s+at\s+([0-9a-f]{7,40})\b")
 # A manifest's verification: a claim number and the commit at which its figures reproduced.
-VERIFIED = re.compile(r"\b(\d{4}) at ([0-9a-f]{7,40})\b")
+# The item wraps like any list item, so the space on either side of the word may be a line break, as in a pin.
+VERIFIED = re.compile(r"\b(\d{4})\s+at\s+([0-9a-f]{7,40})\b")
 # Evidence observed once and never re-run declares itself on one line of the Evidence section.
 RECORDED = re.compile(r"^Recorded: (.+)$", re.MULTILINE)
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -364,8 +367,10 @@ def git(*args: str, stdin: str = "") -> str:
     key = (*args, stdin)
     if memory is not None and key in memory:
         return memory[key]
+    # A call with nothing to hand git still hands it that, an input that ends at once, so git never waits on the
+    # input of whoever runs the audit.
     done = subprocess.run(
-        ["git", *args], cwd=ROOT, input=stdin or None, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+        ["git", *args], cwd=ROOT, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
     )
     answer = done.stdout.strip() if done.returncode == 0 else ""
     if memory is not None:
@@ -794,7 +799,7 @@ def check_state(problems: list[str], root: Path) -> None:
 
 def check_state_text(problems: list[str], text: str, binding: str | None, today: date) -> None:
     """A title over the four sections in order, each holding dated entries within their horizons or its empty line alone, and a capped Now."""
-    sections = re.findall(r"^## (.+)$", text, re.MULTILINE)
+    sections = re.findall(r"^## (.*)$", text, re.MULTILINE)
     if sections != list(STATE_SECTIONS):
         problems.append(f"STATE.md: sections are {sections}, not the four the schema fixes")
     held = state_sections(problems, text)
@@ -1654,7 +1659,9 @@ def record_diffs() -> list[tuple[str, str]]:
 def record_of(header: str) -> str:
     """The record a diff header names, or nothing for a flat living document at the top of docs/ or for an arrow manifest, which is living too."""
     path = header[6:]
-    below = path.split("docs/", 1)[1] if "docs/" in path else ""
+    # Every diff read here is asked over this tree's own docs folder, so what stands after that folder's own path
+    # is the path within it, whatever the folders above it are named.
+    below = path[len(git("rev-parse", "--show-prefix") + "docs/"):]
     return path if "/" in below and not below.startswith("arrows/") else ""
 
 
@@ -1770,7 +1777,7 @@ def check_review(problems: list[str], rel: str, path: Path, text: str, asked: li
     check_review_core(problems, rel, text, chain)
     slice_text = section_body(text, "## Slice")
     check_review_question(problems, rel, slice_text, asked)
-    check_review_slice(problems, rel, path, slice_text, True)
+    check_review_slice(problems, rel, path, slice_text)
     check_review_extension(problems, rel, path, slice_text)
     check_review_lines(problems, rel, path, text, chain)
 
@@ -2120,15 +2127,15 @@ def check_review_depths(problems: list[str], rel: str, found_text: str) -> None:
 def extended_passes(rel: str, slice_text: str) -> list[str]:
     """The review records a Slice links, each a pass it extends; a document of any other kind linked there is context and names no pass."""
     home = posixpath.dirname(rel)
-    linked = [t for t in LINK.findall(slice_text) if t.endswith(".md")]
+    linked = [t for t in LINK.findall(slice_text) if t.split("#", 1)[0].endswith(".md")]
     return [t for t in linked if posixpath.dirname(posixpath.normpath(posixpath.join(home, t))) == home]
 
 
-def check_review_slice(problems: list[str], rel: str, path: Path, slice_text: str, records_only: bool) -> None:
-    """The Slice names the prior pass it extends, and that pass exists, or it says First pass; from the extension rule's arrival on that pass is a review record the Slice links and no other document."""
+def check_review_slice(problems: list[str], rel: str, path: Path, slice_text: str) -> None:
+    """The Slice names the prior pass it extends, and that pass exists, or it says First pass; that pass is a review record the Slice links and no other document."""
     if "First pass" in slice_text:
         return
-    prior = extended_passes(rel, slice_text) if records_only else [t for t in LINK.findall(slice_text) if t.endswith(".md")]
+    prior = extended_passes(rel, slice_text)
     if not prior:
         problems.append(f"{rel}: the Slice names the prior pass it extends or says First pass")
     problems.extend(
@@ -2242,8 +2249,8 @@ def advise_unchecked_preprints(advice: list[str], root: Path) -> None:
     """A preprint not checked for a published version within the horizon is advised until its date moves."""
     found, _ = standings(root)
     today = datetime.now(UTC).date()
-    for key, (_, checked) in found.items():
-        if checked is not None and (today - checked).days > HORIZON_DAYS:
+    for key, (standing, checked) in found.items():
+        if standing == "preprint" and checked is not None and (today - checked).days > HORIZON_DAYS:
             advice.append(
                 f"docs/BIBLIOGRAPHY.md: [{key}] is a preprint last checked for a published version on {checked},"
                 f" past the {HORIZON_DAYS}-day horizon; look again, then re-date the check or cite the published version"
@@ -2290,7 +2297,7 @@ def check_citations(problems: list[str], root: Path) -> None:
     for path in citing_documents(root):
         for cited in CITE_KEY.findall(prose_only(path.read_text(encoding="utf-8", errors="replace"))):
             if cited not in keys:
-                problems.append(f"{path.relative_to(root)}: cited key [{cited}] not in the bibliography")
+                problems.append(f"{path.relative_to(root).as_posix()}: cited key [{cited}] not in the bibliography")
 
 
 def citing_documents(root: Path) -> list[Path]:
@@ -2434,8 +2441,10 @@ def unnamed_folders(folders: list[str]) -> list[str]:
     return [folder for folder in folders if not any(names_folder(workflow, folder) for workflow in workflows)]
 
 
-def check_arrow_workflows(problems: list[str]) -> None:
-    """Every arrow the repository tracks is named by a workflow of the repository, since an arrow's own workflow runs nowhere."""
+def check_arrow_workflows(problems: list[str], root: Path) -> None:
+    """Every arrow the repository tracks is named by a workflow of the repository, since an arrow's own workflow runs nowhere; the arrows are this tree's own, so another root is asked nothing."""
+    if root != ROOT:
+        return
     arrows = sorted({"/".join(path.split("/")[:2]) for path in tracked_files() if path.startswith("arrows/") and path.count("/") >= 2})
     problems.extend(f"{arrow}/: {UNNAMED}, so the gate of the project kept in it runs nowhere; add steps to a workflow at the repository's root that run its guide's commands in this folder" for arrow in unnamed_folders(arrows))
 
@@ -2535,16 +2544,17 @@ def evidence_paths(root: Path, name: str) -> tuple[str, ...]:
 
 
 def verifications(root: Path, arrow: str) -> dict[str, str]:
-    """The latest verification pin per claim number that the arrow's manifest records."""
+    """The latest verification pin per claim number that the arrow's manifest records, each Verified item read through the lines it is wrapped onto."""
     manifest = root / "docs/arrows" / f"{arrow}.md"
-    found: dict[str, str] = {}
     if not manifest.exists():
-        return found
+        return {}
+    item: list[str] = []
+    inside = False
     for line in manifest.read_text(encoding="utf-8", errors="replace").split("\n"):
-        if line.startswith("- **Verified**:"):
-            for number, pin in VERIFIED.findall(line):
-                found[number] = pin
-    return found
+        inside = line.startswith("- **Verified**:") or (inside and line.startswith("  "))
+        if inside:
+            item.append(line)
+    return dict(VERIFIED.findall("\n".join(item)))
 
 
 def check_pins(problems: list[str], advice: list[str], root: Path) -> None:
@@ -2765,96 +2775,12 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     advise_standing(advice, root)
     advise_unchecked_preprints(advice, root)
     check_arrows(problems, root)
-    check_arrow_workflows(problems)
+    check_arrow_workflows(problems, root)
     check_pins(problems, advice, root)
     return problems, advice
 
 
-PLANTS = [
-    (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n", ".github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move"),
-    (".github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n", ".github/workflows/PLANTED.yml:6: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 names its commit and not its version"),
-    ("edition/overlay/.github/workflows/PLANTED.yml", "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n", "edition/overlay/.github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move"),
-    ("docs/claims/0009-planted.md",
-     "# 0009. Planted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-     "settled claim has no evidence"),
-    ("docs/claims/0008-planted.md",
-     "# 0008. Planted\n\nStatus: Refuted\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nkilled by y at arrows/planted at 0123456789ab.\n\n## Threats\n\n- None named.\n",
-     "names no reopening condition"),
-    ("docs/claims/0007-planted.md",
-     "# 0007. Planted\n\nStatus: Wrong\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-     "no legal Status line"),
-    ("docs/claims/0006-planted.md",
-     "# 0006. Planted\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\ncites [nobody9999].\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-     "not in the bibliography"),
-    ("docs/claims/0011-planted.md",
-     "# 0011. Planted\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\ncites [fake754-2019].\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-     "[fake754-2019] not in the bibliography"),
-    ("docs/arrows/ghost.md", "# Arrow: ghost\n\n- **Style**: [Nowhere](../../../Nowhere/).\n- **Serves**: question 1, by nothing.\n", "Style names 'Nowhere', which the stale-pin scan has no paths for"),
-    ("docs/arrows/ghost.md", "# Arrow: ghost\n\n- **Serves**: question 1, by nothing.\n", "docs/arrows/ghost.md: names no style"),
-    ("docs/arrows/ghost.md", "# Arrow: ghost\n\n- **Serves**: question 99, by nothing.\n", "serves question 99, which docs/QUESTIONS.md does not ask"),
-    ("docs/arrows/ghost.md", "# Arrow: ghost\n\n- **Serves**: the planted line, by nothing.\n", "Serves names no question by number"),
-    ("docs/arrows/ghost.md", "# Arrow: ghost\n", "manifest for an arrow that does not exist"),
-    ("docs/claims/0093-planted-with-a-title-so-long-that-it-runs-past-the-seventy-two-character-cap.md",
-     "# 0093. Planted\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-     "the cap is 72"),
-    ("docs/claims/0092-planted-recorded-missing.md",
-     ("# 0092. Planted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\n"
-      "Recorded: one paid run, preserved as `docs/ghost-artifact.json`.\n\nrun at arrows/planted at 0123456789ab.\n\n"
-      "## Threats\n\n- None named.\n"),
-     "recorded evidence names `docs/ghost-artifact.json`, which the tree does not hold"),
-    ("docs/claims/0090-planted-wrapped-pin.md",
-     ("# 0090. Planted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\n"
-      "run at arrows/planted\nat 0123456789ab.\n\n## Threats\n\n- None named.\n"),
-     "pin 0123456789ab is not a commit in this history"),
-    ("docs/claims/0091-planted-recorded-bare.md",
-     ("# 0091. Planted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\n"
-      "Recorded: one paid run.\n\nrun at arrows/planted at 0123456789ab.\n\n## Threats\n\n- None named.\n"),
-     "recorded evidence names nothing preserved"),
-    ("docs/PLANTED.md", "# Planted\n\nAn organic document nobody registered.\n",
-     "docs/PLANTED.md: not registered in the AGENTS.md index"),
-    ("docs/PLANTED.md", "# Planted\n\n[gone](ghost/none.md)\n", "links to ghost/none.md, which does not resolve"),
-    ("docs/PLANTED.md", "# Planted\n\nNames `docs/ghost-none.md` in passing.\n",
-     "names `docs/ghost-none.md`, which does not exist"),
-    ("docs/PLANTED.md", "# Planted\n\n" + "word " * 2001 + "\n", "budget is 2000"),
-]
-
-def moved_evidence_pin() -> tuple[str, str] | None:
-    """An arrow and a commit its evidence paths moved past, or None when none has."""
-    if not (ROOT / "arrows").exists():
-        return None
-    for path in sorted((ROOT / "arrows").iterdir()):
-        if not path.is_dir():
-            continue
-        spec = [f"arrows/{path.name}/{part}" for part in evidence_paths(ROOT, path.name)]
-        if not spec:
-            continue
-        shas = git("log", "--reverse", "--format=%H", "--", *spec).split("\n")
-        if len(shas) >= 2 and shas[0]:
-            return path.name, shas[0]
-    return None
-
-
-def docs_only_moved_pin() -> tuple[str, str] | None:
-    """An arrow and a commit it moved past in non-evidence bytes alone, or None."""
-    if not (ROOT / "arrows").exists():
-        return None
-    for path in sorted((ROOT / "arrows").iterdir()):
-        if not path.is_dir():
-            continue
-        spec = [f"arrows/{path.name}/{part}" for part in evidence_paths(ROOT, path.name)]
-        if not spec:
-            continue
-        last_evidence = git("log", "-1", "--format=%H", "--", *spec)
-        if not last_evidence:
-            continue
-        # Every commit past the last evidence commit that touched the arrow
-        # touched only its other bytes, or it would itself be the last one.
-        if git("log", "--oneline", f"{last_evidence}..HEAD", "--", f"arrows/{path.name}"):
-            return path.name, last_evidence
-    return None
-
-
-# A well-formed reading, the smallest pass the rulebook allows; each plant below breaks exactly one rule of it.
+# A well-formed reading, the smallest pass the rulebook allows; each point of a pass changes one thing in it.
 REVIEW_TEMPLATE = (
     "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
     "## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n"
@@ -2864,34 +2790,8 @@ REVIEW_TEMPLATE = (
 # The reading with a Boundary it does not owe, for the lines no reading may carry.
 BOUNDED_READING = REVIEW_TEMPLATE.replace("## Found", "## Boundary\n\n{line}\n\n## Found")
 READ_LINE = "- Read: ran by the agent, the one work whole.\n"
-REVIEW_PLANTS = [
-    ("docs/reviews/2026-01-01-planted-no-date.md", REVIEW_TEMPLATE.replace("Date: 2026-01-01\n", ""), "no Date line"),
-    ("docs/reviews/2026-01-01-planted-no-chain.md", REVIEW_TEMPLATE.replace("## Chain", "## Links"), "section '## Chain' missing"),
-    ("docs/reviews/2026-01-01-planted-no-path.md", REVIEW_TEMPLATE.replace("Path: reading\n", ""), "names no type the rulebook lists"),
-    ("docs/reviews/2026-01-01-planted-old-form.md", REVIEW_TEMPLATE.replace("Path: reading", "Path: scoping read"), "names no type the rulebook lists"),
-    ("docs/reviews/2026-01-01-planted-own-block.md", REVIEW_TEMPLATE.replace(READ_LINE, READ_LINE + "- Browse: ran by the agent, around the slice.\n"), "the chain names Browse, which is no block of the rulebook"),
-    ("docs/reviews/2026-01-01-planted-nobody-ran.md", REVIEW_TEMPLATE.replace("- Read: ran by the agent,", "- Read: ran,"), "block Read says no state"),
-    ("docs/reviews/2026-01-01-planted-bare-skip.md", REVIEW_TEMPLATE.replace(READ_LINE, READ_LINE + "- Fetch: skipped.\n"), "block Fetch is skipped without a reason"),
-    ("docs/reviews/2026-01-01-planted-no-scope.md", REVIEW_TEMPLATE.replace("- Scope: ran by the owner, the planted slice.\n", ""), "block Scope did not run"),
-    ("docs/reviews/2026-01-01-planted-no-fold.md", REVIEW_TEMPLATE.replace("- Fold: ran by the agent, the ledger did not move.\n", ""), "block Fold did not run"),
-    ("docs/reviews/2026-01-01-planted-checks-skipped.md", REVIEW_TEMPLATE.replace("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: skipped, no time this pass."), "block Checks did not run"),
-    ("docs/reviews/2026-01-01-planted-silent-checks.md", REVIEW_TEMPLATE.replace(", none retracted.", "."), "answers for retraction"),
-    ("docs/reviews/2026-01-01-planted-misnamed.md", REVIEW_TEMPLATE.replace("Path: reading", "Path: paper review"), "the chain as it ran is one of reading, custom"),
-    ("docs/reviews/2026-01-01-planted-read-nothing.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "Nothing was entered."), "Read ran and Found names no work"),
-    ("docs/reviews/2026-01-01-planted-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "[planted9999], read in full."), "without its depth"),
-    ("docs/reviews/2026-01-01-planted-table-no-depth.md", REVIEW_TEMPLATE.replace("- [planted9999] full", "| Key | Facet |\n| --- | --- |\n| [planted9999] | x |"), "without its depth"),
-    ("docs/reviews/2026-01-01-planted-no-prior.md", REVIEW_TEMPLATE.replace("First pass over the planted slice of question 1.", "Extends an earlier pass of question 1."), "names the prior pass it extends or says First pass"),
-    ("docs/reviews/2026-01-01-planted-dead-prior.md", REVIEW_TEMPLATE.replace("First pass over the planted slice of question 1.", "Extends [an earlier pass](2025-01-01-nothing-here.md) of question 1."), "which does not exist"),
-    ("docs/reviews/2026-01-01-planted-no-question.md", REVIEW_TEMPLATE.replace("the planted slice of question 1.", "the planted slice."), "the Slice names no question by number"),
-    ("docs/reviews/2026-01-01-planted-ghost-question.md", REVIEW_TEMPLATE.replace("of question 1.", "of question 99."), "serves question 99, which docs/QUESTIONS.md does not ask"),
-    ("docs/reviews/2026-01-01-planted-read-funnel.md", BOUNDED_READING.format(line="Flow: retrieved 1, screened 1, entered 1, read in full 1"), "a funnel is counted by a string search that was screened"),
-    ("docs/reviews/2026-01-01-planted-read-exhausted.md", BOUNDED_READING.format(line="Completeness: exhausted"), "a boundary is exhausted only where"),
-    ("docs/reviews/2026-01-01-planted-read-query.md", BOUNDED_READING.format(line="Query: a planted one, top 20"), "writes a query off its form"),
-    ("docs/reviews/2026-01-01-planted-pending-full.md", REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, [planted9999].\n" + READ_LINE), "the fetch of [planted9999] is pending"),
-    ("docs/reviews/2026-01-01-planted-pending-unnamed.md", REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, one paper.\n" + READ_LINE), "a fetch is pending and its line names no key"),
-]
 
-# A well-formed paper review, every block a sampled pass can run; each plant breaks one line a block owes.
+# A well-formed paper review, every block a sampled pass can run; each point of it changes one line a block owes.
 PAPER_TEMPLATE = (
     "# Planted paper review\n\nDate: 2026-01-01\nPath: paper review\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
     "## Chain\n\n- Scope: ran by the owner, one planted claim.\n- Seeds: ran by the owner, one work.\n- Reviews: ran by the agent, none stands near.\n"
@@ -2904,38 +2804,6 @@ PAPER_TEMPLATE = (
     "## Found\n\n- [planted9999] full\n\n## Differences\n\n- [planted9999]: does the planted thing another way.\n\n"
     "## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"
 )
-ROUNDS = "Round 1: from 1, candidates 4, new 1\nRound 2: from 1, candidates 2, new 0\n"
-QUERY_LINE = 'Query: "planted combination" in the planted index on 2026-01-01, top 20 read\n'
-GREY_LINE = "- Grey scan: ran by the agent, two sources.\n"
-# Each plant is what the well-formed paper review is changed by and the finding expected, or an empty finding where the change is legal.
-PAPER_PLANTS = [
-    (("Nearest review: none found, the planted slice has none.\n", ""), "carries a line Nearest review"),
-    (("Nearest review: none found, the planted slice has none.", "Nearest review: a survey somebody wrote."), "carries a line Nearest review"),
-    (("Nearest review: none found, the planted slice has none.", "Nearest review: [planted9999], which covered the slice to 2025; this pass adds the year since."), ""),
-    (("Seeds: 1 named, [planted9999]\n", ""), "carries no line Seeds: N named"),
-    (("Seeds: 1 named, [planted9999]", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]"), "carries no line Seeds: N named"),
-    (("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999]"), "says 2 named but names 1 key"),
-    (("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted8888]"), "seed [planted8888] is not among the keys Found names"),
-    (("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999] (mis-chosen)"), "seed [planted9999] is marked mis-chosen and still among the keys Found names"),
-    (("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999], [planted8888] (mis-chosen)"), ""),
-    (("Seeds: 1 named, [planted9999]", "- Seeds: 1 named, [planted9999]"), "writes its Seeds line as an item of a list"),
-    (("Round 1: from 1,", "- Citations, in the planted index: Round 1: from 1,"), "writes its Round 1 line as an item of a list"),
-    ((ROUNDS, ""), "counts each round on a line Round N"),
-    (("candidates 4, new 1", "candidates four, new 1"), "counts each round on a line Round N"),
-    (("Round 2: from 1,", "Round 3: from 1,"), "round 3 stands where round 2 belongs"),
-    (("candidates 4, new 1", "candidates 4, new 5"), "a round enters no more than it found"),
-    (("candidates 4, new 1", "candidates 4, new 0"), "a round that enters nothing is the last"),
-    ((QUERY_LINE, ""), "writes each query on a line Query"),
-    ((QUERY_LINE, "Query: planted combination, top 20\n"), "writes a query off its form"),
-    ((QUERY_LINE, QUERY_LINE + "Query: a second one, top 20\n"), "writes a query off its form"),
-    (("## Differences", "## Neighbors"), "has no section '## Differences'"),
-    (("- [planted9999]: does", "- [planted8888]: does"), "the difference line of [planted8888] names a work Found does not"),
-    (("- [planted9999] full", "- [planted9999] abstract"), "the difference line of [planted9999] rests on a work read at abstract depth"),
-    (("- [planted9999] full\n\n## Differences\n\n- [planted9999]: does", "- [planted9999] abstract\n\n## Differences\n\n- [planted9999]: the full text is pending, and by its abstract it does"), ""),
-    (("- Triage: ran", GREY_LINE + "- Triage: ran"), "the grey scan ran and the Boundary carries no line Grey stop"),
-    (("- Triage: ran", GREY_LINE + "- Triage: ran", QUERY_LINE, QUERY_LINE + "Grey stop: twenty consecutive results with nothing new.\n"), ""),
-    (("- Novelty hunt: ran by the agent, one neighbor.\n", ""), "the chain as it ran is one of reading, feasibility scan, custom"),
-]
 
 
 def changed(template: str, changes: tuple[str, ...]) -> str:
@@ -2947,7 +2815,7 @@ def changed(template: str, changes: tuple[str, ...]) -> str:
     return template
 
 
-# A well-formed systematic review, every block of the counted search with the two logs it links; each plant breaks one rule of it.
+# A well-formed systematic review, every block of the counted search with the two logs it links; each point of it changes one thing in it.
 COUNTED_TEMPLATE = (
     "# Planted systematic review\n\nDate: 2026-01-01\nPath: systematic review\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n"
     "## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Reviews: ran by the agent, none stands near.\n- Seeds: ran by the owner, one work.\n"
@@ -2960,62 +2828,6 @@ COUNTED_TEMPLATE = (
     "Round 1: from 1, candidates 3, new 0\nFlow: retrieved 1, screened 1, entered 1, read in full 1\nCompleteness: exhausted\n\n"
     "## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery other database.\n"
 )
-SECOND_LINE = "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n"
-CONCEDED = (
-    "Path: systematic review", "Path: rapid review",
-    SECOND_LINE, "- Second reader: skipped, one reader screened.\n",
-    "- Citations: ran by the agent, one round.\n", "- Citations: skipped, the date left no time.\n",
-    "- Completeness check: ran by the agent, against the planted list.\n", "- Completeness check: skipped, no list was at hand.\n",
-    "Round 1: from 1, candidates 3, new 0\n", "",
-    "Completeness: exhausted", "Completeness: judgment",
-)
-TABLE = "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |"
-# The grey scan a multivocal review cannot go without, with the line it owes.
-GREYED = (
-    "- Citations: ran by the agent, one round.\n", "- Grey scan: ran by the agent, two sources.\n- Citations: ran by the agent, one round.\n",
-    "Round 1: from 1,", "Grey stop: twenty consecutive results with nothing new.\nRound 1: from 1,",
-)
-COUNTED_PLANTS = [
-    ((), ""),
-    (CONCEDED, ""),
-    ((*CONCEDED, "- Second reader: skipped, one reader screened.\n", ""), "a rapid review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none"),
-    ((SECOND_LINE, "- Second reader: skipped, no second reader was at hand.\n"), "is named a systematic review and its chain did not run Second reader"),
-    ((SECOND_LINE, "- Second reader: handed to the owner, pending, the same record.\n"), "a boundary is exhausted only where"),
-    ((SECOND_LINE, "- Second reader: ran by the agent, a sample of one.\n"), "the second reader ran and its line links no log the screening folder holds"),
-    (("candidates 3, new 0", "candidates 3, new 1"), "a boundary is exhausted only where"),
-    (("Round 1: from 1, candidates 3, new 0\n", ""), "a boundary is exhausted only where"),
-    (("Completeness: exhausted\n", ""), "the completeness check ran and the Boundary ends with no line"),
-    (("Flow: retrieved 1, screened 1, entered 1, read in full 1\n", ""), "carries a line Flow"),
-    (("Flow: retrieved 1, screened 1,", "Flow: retrieved 1, screened 2,"), "the funnel never rises"),
-    (("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 0, read in full 0"), "entered 0 but Found names 1"),
-    (("read in full 1", "read in full 0"), "read in full 0 but Found marks 1"),
-    (("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 named, [planted9999]"), "carries no line Seeds: N fixed, N indexed, N found"),
-    (("Seeds: 1 fixed, 1 indexed, 1 found,", "Seeds: 1 fixed, 2 indexed, 1 found,"), "the seeds never rise"),
-    (("Screening: [the log](../screening/2026-01-01-planted-log.md)\n", ""), "the screen ran and the Boundary carries no line Screening"),
-    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: none"), "the screen ran and the Boundary carries no line Screening"),
-    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2025-01-01-nothing-here.md)"), "names a screening log ../screening/2025-01-01-nothing-here.md, which does not exist"),
-    (("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../BIBLIOGRAPHY.md)"), "the screening log ../BIBLIOGRAPHY.md lives outside docs/screening/"),
-    (("Path: systematic review", "Path: mapping study"), "a mapping study writes Found as a table"),
-    (("Path: systematic review", "Path: mapping study", "- [planted9999] full", TABLE), ""),
-    (("Path: systematic review", "Path: multivocal review"), "is named a multivocal review and its chain did not run Grey scan"),
-    ((*GREYED, "Path: systematic review", "Path: multivocal review"), "a multivocal review writes Found as a table"),
-    ((*GREYED, "Path: systematic review", "Path: multivocal review", "- [planted9999] full", TABLE), ""),
-    ((SECOND_LINE, ""), "a systematic review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none"),
-    *((("Path: systematic review", f"Path: {kind}", SECOND_LINE, ""), f"a {kind} writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none") for kind in ("mapping study", "multivocal review", "tertiary review")),
-    (("Path: systematic review", "Path: custom"), ""),
-    (("Path: systematic review", "Path: custom", "- Screen: ran by the agent, one record.\n", ""), "a funnel is counted by a string search that was screened"),
-    (("Path: systematic review", "Path: custom", "- String search: ran by the agent, one string in one index.\n", ""), "a funnel is counted by a string search that was screened"),
-    ((SECOND_LINE, "- Second reader: handed to the owner, pending, the same record.\n", "Completeness: exhausted", "Completeness: judgment"), ""),
-    (("- String search: ran by the agent, one string in one index.\n", "- String search: handed to the owner, returned, one string in a licensed index.\n"), ""),
-]
-
-# What each plant changes in the guide's table of types and the finding expected.
-READING_ROW = "| Reading | The works are in hand or named in a list | Read |"
-MENU_PLANTS = [
-    (("| Custom |", "| Browse | Nothing fits | Read | What it likes |\n| Custom |"), "the table of types lists browse, a type this audit does not know"),
-    (("| Custom |", "| Custom pass |"), "the table of types does not list custom"),
-    ((READING_ROW, READING_ROW.replace("| Read |", "| Read, Fetch |")), "the table gives the reading another core than this audit holds it to, Read"),
-]
 
 # The claim the depth advisory's plants share; its threats vary per plant.
 SHALLOW_CLAIM = (
@@ -3023,44 +2835,10 @@ SHALLOW_CLAIM = (
     "## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n{threats}\n"
 )
 
-# Plants the tracked-tree checks can see; each is intent-to-added for one run.
-TRACKED_PLANTS = [
-    ("docs/legacy/OLD.md", "# Old\n", "docs/legacy/ has no row in the AGENTS.md index"),
-    ("docs/legacy/GUIDE.md", "# Guide\n", "a living document is a flat UPPERCASE file at the top of docs/"),
-    ("docs/inherited/0002-planted.md", "# 0002. Planted\n\nNo status line here.\n",
-     "docs/inherited/0002-planted.md: no legal Status line"),
-    ("docs/diagram.png", "not a document\n", "docs/ holds markdown documents only"),
-    ("stray/note.txt", "nobody gave this a room\n", "stray/: exists in the tree but has no room"),
-    ("ROGUE.txt", "nobody named this\n", "ROGUE.txt: sits at the root but neither the map nor the baseline names it"),
-    ("docs/PLANTED-DASHES.md", "\u2014 \u2014 \u2014\n", "docs/PLANTED-DASHES.md carries 3 em dashes; the budget is 2 per file"),
-    ("docs/PLANTED-INVISIBLE.md", "a\u200bb\n", "docs/PLANTED-INVISIBLE.md:1: carries U+200B, an invisible character"),
-    ("docs/PLANTED-CITED.md", "# Planted\n\nSee decision 0001 in passing.\n", "docs/PLANTED-CITED.md:3: cites record 0001 by bare number"),
-]
-
 # The well-formed pass cites this key, planted in the bibliography for the review plants alone.
 PLANTED_ENTRY = b"- **planted9999**: Planted, P. 9999. A work entered by the selftest and removed after it. Source: reviewed.\n"
 # A second planted work, cited as a seed the planted pass never entered.
 PLANTED_SEED = b"- **planted8888**: Planted, P. 8888. A seed entered by the selftest and removed after it. Source: reviewed.\n"
-
-# A superseded conjecture keeps Evidence None. and must PASS, or this checker
-# would force evidence into an immutable record to earn a clean run; and a key
-# inside backticks is a mention of the form, so a record explaining the form must PASS too,
-# superseded like the first, because a standing claim is linked from a question and a plant has no home.
-# Their numbers are allocated above any the ledger uses when the proof runs, so a legal plant
-# never shares a number with a real claim and fails the check written for two sessions.
-def legal_plants() -> list[tuple[str, str]]:
-    """The legal plants, each at a claim number the ledger does not use."""
-    first = free_number(ROOT / "docs/claims", 900)
-    second = free_number(ROOT / "docs/claims", int(first) + 1)
-    return [
-        (f"docs/claims/{first}-planted-legal.md",
-         (f"# {first}. Planted legal\n\nStatus: Superseded by 0002\nDate: 2026-01-01\n\n"
-          "## Claim\n\nx.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n")),
-        (f"docs/claims/{second}-planted-legal-mention.md",
-         (f"# {second}. Planted legal mention\n\nStatus: Superseded by 0002\nDate: 2026-01-01\n\n"
-          "## Claim\n\nA key written as `[nobody9999]` names the citation form and cites nothing.\n\n"
-          "## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n")),
-    ]
 
 
 # The claim body the advisory plants share; status and evidence vary per plant.
@@ -3070,22 +2848,6 @@ ADVISORY_BODY = (
 )
 
 
-@contextmanager
-def planted_alone(rel: str, content: str) -> Generator[None]:
-    """One planted file for the length of the block, in folders built where the tree has none and taken away with it, so a plant holds in a tree that lacks the folder it is written into."""
-    target = ROOT / rel
-    built = [folder for folder in (ROOT / parent for parent in reversed(Path(rel).parents[:-1])) if not folder.exists()]
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        yield
-    finally:
-        target.unlink(missing_ok=True)
-        for folder in reversed(built):
-            if folder.is_dir() and not any(folder.iterdir()):
-                folder.rmdir()
-
-
 def prove_plant_folders() -> int:
     """A plant builds the folders the tree lacks and takes them away with it, and leaves standing a folder that stood before it."""
     stood = ROOT / "planted-stood"
@@ -3093,7 +2855,7 @@ def prove_plant_folders() -> int:
     try:
         stood.mkdir()
         for rel, built in (("planted-absent/deep/note.md", "planted-absent"), ("planted-stood/deep/note.md", "planted-stood/deep")):
-            with planted_alone(rel, "A planted line.\n"):
+            with planted_files({rel: b"A planted line.\n"}):
                 written = (ROOT / rel).is_file()
             if not written or (ROOT / built).exists():
                 failures += 1
@@ -3107,149 +2869,1364 @@ def prove_plant_folders() -> int:
     return failures
 
 
-def prove_single_plants() -> int:
-    """Each single-file plant raises the finding it was written to raise, in a folder it builds where the tree has none."""
-    failures = 0
-    for rel, content, expect in PLANTS:
-        with planted_alone(rel, content):
-            problems, _ = run(ROOT)
-        if not any(expect in p for p in problems):
-            failures += 1
-            print(f"WRONG: plant {rel} did not raise {expect!r}")
-    return failures
-
-
-def prove_orphan_plant() -> int:
-    """A claim no question links is reported, planted at a number no claim uses, because a fixed number a real question links would inherit the link and silence the finding."""
-    claims = ROOT / "docs/claims"
-    number = free_number(claims, 900)
-    target = claims / f"{number}-planted-orphan.md"
-    target.write_text(
-        f"# {number}. Planted orphan\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-        encoding="utf-8",
-    )
-    try:
-        return expect_finding(run(ROOT)[0], f"{number}-planted-orphan.md: is linked from no question", "an orphan claim at a free number")
-    finally:
-        target.unlink()
-
-
-def prove_legal_plants() -> int:
-    """Each legal plant passes, or the checker would forbid a record the rulebook allows."""
-    failures = 0
-    for rel, content in legal_plants():
-        target = ROOT / rel
-        target.write_text(content, encoding="utf-8")
-        try:
-            legal_problems, _ = run(ROOT)
-            if legal_problems:
-                failures += 1
-                print(f"WRONG: legal plant {rel} raised {legal_problems[:2]}")
-        finally:
-            target.unlink()
-    return failures
-
-
-def prove_unlisted_claim() -> int:
-    """A current claim pinned to an arrow its manifest does not list is reported.
-
-    The manifest-currency rule judges an arrow against its manifest, so the plant builds both
-    rather than naming whatever arrow this tree happens to carry.
-    """
-    failures = 0
-    arrows_dir = ROOT / "arrows"
-    manifests_dir = ROOT / "docs/arrows"
-    built = [folder for folder in (manifests_dir, arrows_dir) if not folder.exists()]
-    planted_arrow = arrows_dir / "planted" / "README.md"
-    planted_manifest = manifests_dir / "planted.md"
-    planted_claim = ROOT / "docs/claims/0095-planted-unlisted.md"
-    try:
-        planted_arrow.parent.mkdir(parents=True, exist_ok=True)
-        manifests_dir.mkdir(exist_ok=True)
-        planted_arrow.write_text("# planted\n", encoding="utf-8")
-        planted_manifest.write_text("# Arrow: planted\n", encoding="utf-8")
-        planted_claim.write_text(
-            "# 0095. Planted unlisted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n"
-            "## Evidence\n\nrun at arrows/planted at 0123456789ab.\n\n## Threats\n\n- None named.\n",
-            encoding="utf-8",
-        )
-        unlisted_problems, _ = run(ROOT)
-        if not any("docs/arrows/planted.md: does not list 0095-planted-unlisted.md" in p for p in unlisted_problems):
-            failures += 1
-            print("WRONG: a current claim pinned to an arrow its manifest does not list raised nothing")
-    finally:
-        for target in (planted_claim, planted_manifest, planted_arrow):
-            target.unlink(missing_ok=True)
-        planted_arrow.parent.rmdir()
-        for folder in built:
-            folder.rmdir()
-    return failures
-
-
-def prove_review_plants() -> int:
-    """Each plant on the well-formed reading and on the well-formed paper review raises its finding, and each legal form raises nothing.
-
-    The plants cite a key, so the key is planted in the bibliography for their duration
-    and the file's bytes are restored afterwards.
-    """
-    failures = 0
-    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
-    original_bibliography = bibliography.read_bytes() if bibliography.exists() else None
-    bibliography.write_bytes((original_bibliography or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY + PLANTED_SEED)
-    reviews = ROOT / "docs/reviews"
-    reviews_existed = reviews.exists()
-    reviews.mkdir(exist_ok=True)
-    table = REVIEW_TEMPLATE.replace("- [planted9999] full", TABLE)
-    waiting = REVIEW_TEMPLATE.replace(READ_LINE, "- Fetch: handed to the owner, pending, [planted9999].\n" + READ_LINE).replace("- [planted9999] full", "- [planted9999] abstract")
-    plants = [
-        *REVIEW_PLANTS,
-        *((f"docs/reviews/2026-01-01-planted-paper-{number}.md", changed(PAPER_TEMPLATE, changes), expect) for number, (changes, expect) in enumerate(PAPER_PLANTS)),
-        ("docs/reviews/2026-01-01-planted-legal-pass.md", REVIEW_TEMPLATE, ""),
-        ("docs/reviews/2026-01-01-planted-legal-table.md", table, ""),
-        ("docs/reviews/2026-01-01-planted-legal-waiting.md", waiting, ""),
-        ("docs/reviews/2026-01-01-planted-legal-paper.md", PAPER_TEMPLATE, ""),
-        ("docs/reviews/2026-01-01-planted-legal-query.md", BOUNDED_READING.format(line=QUERY_LINE.strip()), ""),
-    ]
-    try:
-        for rel, content, expect in plants:
-            failures += judged(ROOT / rel, content, expect, Path(rel).stem)
-    finally:
-        if original_bibliography is None:
-            bibliography.unlink()
-        else:
-            bibliography.write_bytes(original_bibliography)
-        if not reviews_existed and not any(reviews.iterdir()):
-            reviews.rmdir()
-    return failures
-
-
-def judged(target: Path, content: str, expect: str, name: str) -> int:
-    """One planted pass run through the audit: zero where it raised the finding expected, or raised nothing under its own name where none was."""
-    target.write_text(content, encoding="utf-8")
-    try:
-        problems, _ = run(ROOT)
-    finally:
-        target.unlink()
-    if expect and not any(expect in p for p in problems):
-        return broken(f"review plant {name} did not raise {expect!r}")
-    if not expect and any(name in p for p in problems):
-        return broken(f"a well-formed pass, {name}, raised {[p for p in problems if name in p][:2]}")
-    return 0
-
-
 SCREENING_LOG = (
     "# Screening of the planted pass\n\nDate: 2026-01-01\n\nPass: [the planted pass](../reviews/2026-01-01-planted-logged.md)\n\n"
     "{header}\n| --- | --- | --- | --- | --- |\n{rows}"
 )
 ONE_PASSED = "| abstract | 10.1/planted | Planted 9999 | included |  |\n"
-# Each plant is the table's header, its rows, and the finding expected, or an empty finding for a well-formed log.
-SCREENING_PLANTS = [
-    (LOG_HEADER, ONE_PASSED, ""),
-    ("| Planted | Id | Work | Decision | Reason |", ONE_PASSED, "opens its table with"),
-    (LOG_HEADER, ONE_PASSED + "| abstract | 10.2/planted | Planted 9998 | excluded |  |\n", "excludes a record without a reason"),
-    (LOG_HEADER, ONE_PASSED + "| full | 10.1/planted | Planted 9999 | unsure |  |\n", "unsure at the full-text stage"),
-    (LOG_HEADER, ONE_PASSED + "| abstract | 10.2/planted | Planted 9998 | unsure |  |\n", "the funnel says screened 1 but the log passes 2"),
-]
+
+
+# The points of the rules for one pass, each read without a run from a pass of the proof's own making: a
+# well-formed pass changed at one point, the old words for the new, and what its rules are then due to say, each
+# finding by the words it opens with after the record's name. A pass with nothing due is one the rules must take.
+PASS_POINT = "docs/reviews/2026-01-02-planted-point.md"
+# The rows of one planted log, at every edge of a row's shape: three pass the abstract stage, with an empty cell
+# and with spaces after the last bar among them, and the rest are an exclusion, a row of the full-text stage, and
+# four that are no rows, indented, with words after the last bar, or with a decision or a stage off the list.
+PASS_ROWS = (
+    "| abstract |  | Planted with no id | included |  |\n"
+    "| abstract | 10.2/planted |  | unsure | not sure |\n"
+    "| abstract | 10.3/planted | Planted third | included | fits |  \n"
+    "| abstract | 10.4/planted | Planted fourth | excluded | off topic |\n"
+    "| full | 10.1/planted | Planted first | included |  |\n"
+    " | abstract | 10.5/planted | Planted indented | included |  |\n"
+    "| abstract | 10.6/planted | Planted trailing | included |  | and more\n"
+    "| abstract | 10.7/planted | Planted maybe | perhaps |  |\n"
+    "| title | 10.8/planted | Planted staged | included |  |\n"
+)
+PASS_POINTS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("a pass with no Slice", REVIEW_TEMPLATE, ("## Slice", "## Part"), ("section '## Slice' missing", "the Slice names no question by number", "the Slice names the prior pass it extends or says First pass", "the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched")),
+    ("a pass with no Found", REVIEW_TEMPLATE, ("## Found", "## Finds"), ("section '## Found' missing", "Read ran and Found names no work")),
+    ("a pass with no Changed", REVIEW_TEMPLATE, ("## Changed", "## Changes"), ("section '## Changed' missing",)),
+    ("a pass with nothing Left out", REVIEW_TEMPLATE, ("## Left out", "## Left"), ("section '## Left out' missing",)),
+    ("a pass dated in its words alone", REVIEW_TEMPLATE, ("Date: 2026-01-01\n", "The Date: 2026-01-01 stands here.\n"), ("no Date line",)),
+    ("a type named inside a line", REVIEW_TEMPLATE, ("Path: reading\n", "The Path: reading\n"), ("names no type the rulebook lists",)),
+    ("a type with spaces after it", REVIEW_TEMPLATE, ("Path: reading\n", "Path: reading  \n"), ()),
+    ("a note in the chain that names a block inside its line", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\nA note - Browse: ran by the agent, around the slice.\n"), ()),
+    ("a line of the chain with a colon in its words", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, one work: the whole of it.\n"), ()),
+    ("an item of the chain's list that is no line of it", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- A note with no state\n- Read: ran by the agent, the one work whole.\n"), ()),
+    ("a line of the chain with no block before its colon", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\n- : ran by the agent, nothing.\n"), ()),
+    ("a line of the chain with nothing after its colon", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: \n"), ("block Read says no state", "is named a reading and its chain did not run Read, which that type cannot go without")),
+    ("a block the owner ran", REVIEW_TEMPLATE, ("- Read: ran by the agent,", "- Read: ran by the owner,"), ()),
+    ("a block handed over and returned", REVIEW_TEMPLATE, ("- Read: ran by the agent,", "- Read: handed to the owner, returned,"), ()),
+    ("a skip with a reason of three letters", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\n- Fetch: skipped, dry.\n"), ()),
+    ("a skip with a reason of two letters", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\n- Fetch: skipped, no.\n"), ("block Fetch is skipped without a reason",)),
+    ("a key of each shape at each depth", REVIEW_TEMPLATE, ("- [planted9999] full", "- [a1999] full\n- [ab12019] abstract\n- [x-2019] secondary\n- [ieee754-2019] full\n- [ab-2019] abstract\n- [abc1999d] secondary  "), ()),
+    ("a depth with words after it", REVIEW_TEMPLATE, ("- [planted9999] full", "- [planted9999] full, read twice"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a depth inside a line", REVIEW_TEMPLATE, ("- [planted9999] full", "See - [planted9999] full"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a depth that is no depth", REVIEW_TEMPLATE, ("- [planted9999] full", "- [planted9999] skimmed"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a key whose name ends in a digit", REVIEW_TEMPLATE, ("- [planted9999] full", "- [planted99999] full"), ()),
+    ("a key that opens with a digit", REVIEW_TEMPLATE, ("- [planted9999] full", "- [9planted1999] full"), ("Read ran and Found names no work",)),
+    ("a table with a key of each shape", REVIEW_TEMPLATE, ("- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [a1999] | full | x |\n| [ab12019] | full | x |\n| [x-2019] | full | x |\n| [ieee754-2019] | full | x |\n| [ab-2019] | full | x |\n| [abc1999d] | full | x |"), ()),
+    ("a table row that opens with another cell", REVIEW_TEMPLATE, ("- [planted9999] full", "| Key | Depth |\n| --- | --- |\n| x | [planted9999] | full |"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a table row with a depth that is none", REVIEW_TEMPLATE, ("- [planted9999] full", "| Key | Depth |\n| --- | --- |\n| [planted9999] | skimmed |"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a mapping study whose facet touches its bars", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| [planted9999] | full |x|"), ()),
+    ("a mapping study whose facet is one letter before its bar", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| [planted9999] | full | x|"), ()),
+    ("a mapping study with two empty facets", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| [planted9999] | full |  |  |"), ("a mapping study writes Found as a table, the key, its depth and the facets it classified by",)),
+    ("a mapping study with a facet of spaces", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| [planted9999] | full |   |"), ("a mapping study writes Found as a table, the key, its depth and the facets it classified by",)),
+    ("a mapping study with a depth and no facet", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| [planted9999] | full |"), ("a mapping study writes Found as a table, the key, its depth and the facets it classified by",)),
+    ("a funnel inside a line", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Its Flow: retrieved 1, screened 1, entered 1, read in full 1"), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel with words after it", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 1, screened 1, entered 1, read in full 1 in all"), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel with spaces after it", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 1, screened 1, entered 1, read in full 1  "), ()),
+    ("a funnel with no number retrieved", COUNTED_TEMPLATE, ("retrieved 1,", "retrieved ,"), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel with no number screened", COUNTED_TEMPLATE, ("screened 1,", "screened ,"), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel with no number entered", COUNTED_TEMPLATE, ("entered 1,", "entered ,"), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel with no number read in full", COUNTED_TEMPLATE, ("read in full 1", "read in full "), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel of two digits", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 12, screened 1, entered 1, read in full 1"), ()),
+    ("a funnel that falls at each step", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 1, read in full 1"), ()),
+    ("a funnel that rises at its last step", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 1, read in full 2"), ("the funnel never rises, retrieved 3, screened 1, entered 1, read in full 2", "the funnel says read in full 2 but Found marks 1 key(s) full")),
+    ("a funnel that rises at its second step", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 2, read in full 1"), ("the funnel never rises, retrieved 3, screened 1, entered 2, read in full 1", "the funnel says entered 2 but Found names 1 key(s)")),
+    ("seeds named inside a line", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "The Seeds: 1 named, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys",)),
+    ("seeds with no number named", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds:  named, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys",)),
+    ("no seed named and none listed", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 0 named"), ()),
+    ("seeds of each shape, mis-chosen", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 7 named, [planted9999], [a1999] (mis-chosen), [ab12019] (mis-chosen), [x-2019] (mis-chosen), [ieee754-2019] (mis-chosen), [ab-2019] (mis-chosen), [abc1999d] (mis-chosen)"), ()),
+    ("a seed marked in other words", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999], [planted8888] (mischosen)"), ("seed [planted8888] is not among the keys Found names",)),
+    ("seeds tested inside a line", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "The Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys",)),
+    ("seeds tested with no number fixed", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds:  fixed, 1 indexed, 1 found, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys",)),
+    ("seeds tested with no number indexed", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 fixed,  indexed, 1 found, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys",)),
+    ("seeds tested with no number found", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 fixed, 1 indexed,  found, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys",)),
+    ("seeds tested that fall at each step", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 fixed, 1 indexed, 0 found, [planted9999]"), ()),
+    ("seeds tested that rise at the last step", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 fixed, 0 indexed, 1 found, [planted9999]"), ("the seeds never rise, fixed 1, indexed 0, found 1",)),
+    ("a round with words after it", PAPER_TEMPLATE, ("Round 1: from 1, candidates 4, new 1", "Round 1: from 1, candidates 4, new 1 or so"), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round with spaces after it", PAPER_TEMPLATE, ("Round 1: from 1, candidates 4, new 1", "Round 1: from 1, candidates 4, new 1  "), ()),
+    ("a round with no number", PAPER_TEMPLATE, ("Round 1: from 1,", "Round : from 1,"), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round with no number it started from", PAPER_TEMPLATE, ("Round 1: from 1,", "Round 1: from ,"), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round with no number of candidates", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates , new 1"), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round with no number entered", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates 4, new "), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round that enters all it found", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates 4, new 4"), ()),
+    ("a round quoted in the Boundary's words after the last", COUNTED_TEMPLATE, ("Round 1: from 1, candidates 3, new 0\n", "Round 1: from 1, candidates 3, new 0\nAn earlier Round 9: from 1, candidates 1, new 5\n"), ()),
+    ("an exhausted boundary whose last round entered ten", COUNTED_TEMPLATE, ("candidates 3, new 0", "candidates 30, new 10"), ("a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing",)),
+    ("a query of one letter", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: x in the planted index on 2026-01-01, top 20 read\n"), ()),
+    ("a query run in an index of one letter", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in x on 2026-01-01, top 20 read\n"), ()),
+    ("a query with no number read", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top  read\n"), ("the Boundary writes a query off its form",)),
+    ("a query with words after it", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read, and more\n"), ("the Boundary writes a query off its form",)),
+    ("a query with spaces after it", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read  \n"), ()),
+    ("a query on a day of one digit", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-1-01, top 20 read\n"), ("the Boundary writes a query off its form",)),
+    ("a query that opens with a space too many", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query:  \"planted combination\" in the planted index on 2026-01-01, top 20 read\n"), ("the Boundary writes a query off its form",)),
+    ("a stopping rule inside a line", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\nThe Grey stop: twenty consecutive results with nothing new.\n"), ("the grey scan ran and the Boundary carries no line Grey stop: with the stopping rule it ran under",)),
+    ("a stopping rule of one letter", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\nGrey stop: x\n"), ()),
+    ("a stopping rule of spaces", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\nGrey stop:  \n"), ("the grey scan ran and the Boundary carries no line Grey stop: with the stopping rule it ran under",)),
+    ("a difference quoted inside a line", PAPER_TEMPLATE, ("- [planted9999]: does the planted thing another way.\n", "- [planted9999]: does the planted thing another way.\nAs said - [planted8888]: elsewhere.\n"), ()),
+    ("a difference with nothing after its colon", PAPER_TEMPLATE, ("- [planted9999]: does the planted thing another way.\n", "- [planted9999]: does the planted thing another way.\n- [planted8888]:\n"), ("the difference line of [planted8888] names a work Found does not",)),
+    ("differences from works of each shape that Found does not name", PAPER_TEMPLATE, ("- [planted9999]: does the planted thing another way.\n", "- [planted9999]: does the planted thing another way.\n- [a1999]: differs.\n- [ab12019]: differs.\n- [x-2019]: differs.\n- [ieee754-2019]: differs.\n- [ab-2019]: differs.\n- [abc1999d]: differs.\n"), ("the difference line of [a1999] names a work Found does not", "the difference line of [ab12019] names a work Found does not", "the difference line of [x-2019] names a work Found does not", "the difference line of [ieee754-2019] names a work Found does not", "the difference line of [ab-2019] names a work Found does not", "the difference line of [abc1999d] names a work Found does not")),
+    ("a difference from a work read at second hand, its text pending", PAPER_TEMPLATE, ("- [planted9999] full\n\n## Differences\n\n- [planted9999]: does the planted thing another way.\n", "- [planted9999] secondary\n\n## Differences\n\n- [planted9999]: the full text is pending.\n"), ()),
+    ("each line a block owes written as an item of a list", COUNTED_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "- Nearest review: none found, the planted slice has none.", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "* Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Screening: [the log](../screening/2026-01-01-planted-log.md)", "- Screening: [the log](../screening/2026-01-01-planted-log.md)", "Round 1: from 1,", "-  In the index: Round 1: from 1,", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "- Flow: retrieved 1, screened 1, entered 1, read in full 1", "Completeness: exhausted", "- Completeness: exhausted"), ("the Boundary writes its Nearest review line as an item of a list", "the Boundary writes its Seeds line as an item of a list", "the Boundary writes its Screening line as an item of a list", "the Boundary writes its Round 1 line as an item of a list", "the Boundary writes its Flow line as an item of a list", "the Boundary writes its Completeness line as an item of a list", "the Boundary carries a line Nearest review: [key] with what this pass adds, or Nearest review: none found", "the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys", "the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N", "the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line", "the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)", "the completeness check ran and the Boundary ends with no line Completeness: exhausted or Completeness: judgment")),
+    ("a query and a stopping rule written as items of a list", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "- Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n- Grey stop: twenty consecutive results with nothing new.\n"), ("the Boundary writes its Query line as an item of a list", "the Boundary writes its Grey stop line as an item of a list", "the quick search ran and the Boundary writes each query on a line Query: <as typed> in <where> on YYYY-MM-DD, top N read", "the grey scan ran and the Boundary carries no line Grey stop: with the stopping rule it ran under")),
+    ("an owed line behind a dash with no space", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "-Seeds: 1 named, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys",)),
+    ("an owed line behind two labels", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999]\n- In the index: at noon: Seeds: 1 named, [planted9999]"), ()),
+    ("an owed line under an item of a list", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999]\n- A note on the seeds\nIn full: Seeds: 1 named, [planted9999]"), ()),
+    ("an owed line behind an empty label", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "- : Seeds: 1 named, [planted9999]"), ("the Boundary writes its Seeds line as an item of a list", "the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys")),
+    ("a round with no number written as an item of a list", PAPER_TEMPLATE, ("Round 1: from 1, candidates 4, new 1", "Round 1: from 1, candidates 4, new 1\n- Round : from 1, candidates 1, new 0"), ()),
+    ("a nearest review inside a line", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "The Nearest review: none found, the planted slice has none."), ("the Boundary carries a line Nearest review: [key] with what this pass adds, or Nearest review: none found",)),
+    ("no nearest review, in two words", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: none found"), ()),
+    ("no nearest review, in a longer word", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: none foundered here."), ("the Boundary carries a line Nearest review: [key] with what this pass adds, or Nearest review: none found",)),
+    ("a nearest review by its key alone", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [planted9999]"), ()),
+    ("a nearest review with a key shaped a1999", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [a1999], which this pass extends."), ()),
+    ("a nearest review with a key shaped ab12019", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [ab12019], which this pass extends."), ()),
+    ("a nearest review with a key shaped x-2019", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [x-2019], which this pass extends."), ()),
+    ("a nearest review with a key shaped ieee754-2019", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [ieee754-2019], which this pass extends."), ()),
+    ("a nearest review with a key shaped ab-2019", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [ab-2019], which this pass extends."), ()),
+    ("a nearest review with a key shaped abc1999d", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [abc1999d], which this pass extends."), ()),
+    ("a nearest review with a key whose name ends in a digit", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [planted99999], which this pass extends."), ()),
+    ("a screening line inside a line", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "The Screening: [the log](../screening/2026-01-01-planted-log.md)"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening line with words after it", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-log.md) and more"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening line with spaces after it", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-log.md)  "), ()),
+    ("a screening line whose link has no words", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [](../screening/2026-01-01-planted-log.md)"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening line whose link has no target", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log]()"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening line whose target holds a space", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01 planted-log.md)"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening log read through an anchor", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-log.md#rows)"), ()),
+    ("a screening log of many rows", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-rows.md)", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 9, screened 3, entered 1, read in full 1"), ()),
+    ("a screening log of many rows, counted one short", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-rows.md)", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 9, screened 2, entered 1, read in full 1"), ("the funnel says screened 2 but the log passes 3 record(s) at the abstract stage",)),
+    ("a screening log with no row", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-empty.md)", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 9, screened 5, entered 1, read in full 1"), ()),
+    ("a completeness line inside a line", COUNTED_TEMPLATE, ("Completeness: exhausted", "Its Completeness: judgment"), ("the completeness check ran and the Boundary ends with no line Completeness: exhausted or Completeness: judgment",)),
+    ("a completeness line with words after it", COUNTED_TEMPLATE, ("Completeness: exhausted", "Completeness: judgment, mostly"), ("the completeness check ran and the Boundary ends with no line Completeness: exhausted or Completeness: judgment",)),
+    ("a completeness line with spaces after it", COUNTED_TEMPLATE, ("Completeness: exhausted", "Completeness: exhausted  "), ()),
+    ("a pass that serves two questions, one of them unasked", REVIEW_TEMPLATE, ("of question 1.", "of question 1 and question 12."), ("serves question 12, which docs/QUESTIONS.md does not ask",)),
+    ("a pass that serves a question in capitals", REVIEW_TEMPLATE, ("of question 1.", "of Question 1."), ()),
+    ("a pass that serves a question inside a longer word", REVIEW_TEMPLATE, ("of question 1.", "of subquestion 1."), ("the Slice names no question by number",)),
+    ("a pass that serves a question whose number runs into a word", REVIEW_TEMPLATE, ("of question 1.", "of question 1a."), ("the Slice names no question by number",)),
+    ("a pass that extends another from a day before it", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 from 2025-11-01."), ()),
+    ("a pass that extends another from the day it ran", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 from 2025-12-01."), ("extends from 2025-12-01, on or after 2025-12-01, the day the prior pass ran",)),
+    ("a pass that extends another from a day that is none", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 from 2025-13-01."), ("extends from 2025-13-01, which is not a date",)),
+    ("a pass that extends another, its day inside a longer word", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 therefrom 2025-11-01."), ("the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched",)),
+    ("a pass that extends another, its day run into a digit", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 from 2025-11-011."), ("the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched",)),
+    ("a pass that extends one the folder lacks", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-nowhere.md) over the planted slice of question 1 from 2025-11-01."), ("extends 2025-12-01-planted-nowhere.md, which does not exist",)),
+    ("a pass that extends another through an anchor", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md#found) over the planted slice of question 1 from 2025-11-01."), ()),
+    ("a pass that links a document of another folder and no pass", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Follows [the questions](../QUESTIONS.md) over the planted slice of question 1 from 2025-11-01."), ("the Slice names the prior pass it extends or says First pass",)),
+    ("a fetch pending for a work read by its abstract", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, [planted9999].\n- Read: ran by the agent, the one work whole.\n", "- [planted9999] full", "- [planted9999] abstract"), ()),
+    ("a fetch pending for a work Found does not name", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, [planted8888].\n- Read: ran by the agent, the one work whole.\n"), ("the fetch of [planted8888] is pending, and Found does not hold it below full depth",)),
+    ("a fetch pending whose key stands in a code span", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, `[planted9999]`.\n- Read: ran by the agent, the one work whole.\n", "- [planted9999] full", "- [planted9999] abstract"), ("a fetch is pending and its line names no key",)),
+    ("a second reader whose log stands in another folder", COUNTED_TEMPLATE, ("../screening/2026-01-01-planted-log-second-look.md", "../QUESTIONS.md"), ("the second reader ran and its line links no log the screening folder holds",)),
+    ("a second reader whose log the folder lacks", COUNTED_TEMPLATE, ("../screening/2026-01-01-planted-log-second-look.md", "../screening/2026-01-01-planted-nowhere.md"), ("the second reader ran and its line links no log the screening folder holds",)),
+    ("a second reader whose log is read through an anchor", COUNTED_TEMPLATE, ("planted-log-second-look.md", "planted-log-second-look.md#rows"), ()),
+    ("checks handed over and returned with no word of retraction", REVIEW_TEMPLATE, ("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: handed to the owner, returned, every key resolves."), ("the Checks line answers for retraction, none retracted or the key and the day its publisher withdrew it",)),
+    ("checks still pending with no word of retraction", REVIEW_TEMPLATE, ("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: handed to the owner, pending."), ()),
+    ("checks that name a retracted key", REVIEW_TEMPLATE, ("none retracted.", "[planted9999] retracted on 2025-01-01."), ()),
+    ("an owed line quoted inside a line", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999]\nAs counted - Seeds: 1 named, [planted9999] - above."), ()),
+    ("a fetch pending for a key between two code spans", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, `first` [planted9999] `second`.\n- Read: ran by the agent, the one work whole.\n", "- [planted9999] full", "- [planted9999] abstract"), ()),
+    ("a fetch pending for a key between two empty code spans", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, `` [planted9999] ``.\n- Read: ran by the agent, the one work whole.\n", "- [planted9999] full", "- [planted9999] abstract"), ()),
+    ("a fetch pending for a key between an empty fence and a fence", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, `````` [planted9999] ```x```.\n- Read: ran by the agent, the one work whole.\n", "- [planted9999] full", "- [planted9999] abstract"), ()),
+    ("a counted pass whose Found holds a stray mark on two of its lines", COUNTED_TEMPLATE, ("- [planted9999] full", "A stray ` mark.\n- [planted9999] full\nAnother ` mark."), ()),
+    ("a counted pass whose Found shows the form of a key in a fenced block", COUNTED_TEMPLATE, ("- [planted9999] full", "- [planted9999] full\n\n```text\n[planted8888] is the form of a key.\n```"), ()),
+    ("a second reader whose log's name holds a space", COUNTED_TEMPLATE, ("../screening/2026-01-01-planted-log-second-look.md", "../screening/2026-01-01 planted spaced.md"), ("the second reader ran and its line links no log the screening folder holds",)),
+    ("seeds tested, none fixed and none listed", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 0 fixed, 0 indexed, 0 found"), ()),
+    ("the reading as it stands", REVIEW_TEMPLATE, (), ()),
+    ("a pass with no date", REVIEW_TEMPLATE, ("Date: 2026-01-01\n", ""), ("no Date line",)),
+    ("a pass with no Chain", REVIEW_TEMPLATE, ("## Chain", "## Links"), ("section '## Chain' missing", "block Scope did not run", "block Checks did not run", "block Fold did not run", "is named a reading and its chain did not run Read, which that type cannot go without")),
+    ("a pass that names no type", REVIEW_TEMPLATE, ("Path: reading\n", ""), ("names no type the rulebook lists",)),
+    ("a pass of a type the rulebook lacks", REVIEW_TEMPLATE, ("Path: reading", "Path: scoping read"), ("names no type the rulebook lists",)),
+    ("a chain that names a block of its own", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\n- Browse: ran by the agent, around the slice.\n"), ("the chain names Browse, which is no block of the rulebook",)),
+    ("a block that says no state", REVIEW_TEMPLATE, ("- Read: ran by the agent,", "- Read: ran,"), ("block Read says no state", "is named a reading and its chain did not run Read, which that type cannot go without")),
+    ("a block skipped with no reason", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Read: ran by the agent, the one work whole.\n- Fetch: skipped.\n"), ("block Fetch is skipped without a reason",)),
+    ("a chain with no Scope", REVIEW_TEMPLATE, ("- Scope: ran by the owner, the planted slice.\n", ""), ("block Scope did not run",)),
+    ("a chain with no Fold", REVIEW_TEMPLATE, ("- Fold: ran by the agent, the ledger did not move.\n", ""), ("block Fold did not run",)),
+    ("a chain with no Checks", REVIEW_TEMPLATE, ("- Checks: ran by the agent, every key resolves, none retracted.\n", ""), ("block Checks did not run",)),
+    ("a chain whose Checks were skipped", REVIEW_TEMPLATE, ("- Checks: ran by the agent, every key resolves, none retracted.", "- Checks: skipped, no time this pass."), ("block Checks did not run",)),
+    ("checks that say nothing of retraction", REVIEW_TEMPLATE, (", none retracted.", "."), ("the Checks line answers for retraction, none retracted or the key and the day its publisher withdrew it",)),
+    ("a reading named a paper review", REVIEW_TEMPLATE, ("Path: reading", "Path: paper review"), ("is named a paper review and its chain did not run Seeds, Reviews, Citations, Quick search, Triage, Novelty hunt, which that type cannot go without; the chain as it ran is one of reading, custom",)),
+    ("a reading that entered nothing", REVIEW_TEMPLATE, ("- [planted9999] full", "Nothing was entered."), ("Read ran and Found names no work",)),
+    ("a key written with no depth", REVIEW_TEMPLATE, ("- [planted9999] full", "[planted9999], read in full."), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a key in a table with no depth", REVIEW_TEMPLATE, ("- [planted9999] full", "| Key | Facet |\n| --- | --- |\n| [planted9999] | x |"), ("Found names [planted9999] without its depth", "Read ran and Found names no work")),
+    ("a reading whose Found is a table", REVIEW_TEMPLATE, ("- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |"), ()),
+    ("a pass that extends one it does not link", REVIEW_TEMPLATE, ("First pass over the planted slice of question 1.", "Extends an earlier pass of question 1."), ("the Slice names the prior pass it extends or says First pass", "the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched")),
+    ("a pass that extends one the folder lacks, with no day", REVIEW_TEMPLATE, ("First pass over the planted slice of question 1.", "Extends [an earlier pass](2025-01-01-nothing-here.md) of question 1."), ("extends 2025-01-01-nothing-here.md, which does not exist", "the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched")),
+    ("a pass that serves no question", REVIEW_TEMPLATE, ("the planted slice of question 1.", "the planted slice."), ("the Slice names no question by number",)),
+    ("a pass that serves a question the file does not ask", REVIEW_TEMPLATE, ("of question 1.", "of question 99."), ("serves question 99, which docs/QUESTIONS.md does not ask",)),
+    ("a reading that counts a funnel", REVIEW_TEMPLATE, ("## Found", "## Boundary\n\nFlow: retrieved 1, screened 1, entered 1, read in full 1\n\n## Found"), ("counts a funnel, and a funnel is counted by a string search that was screened",)),
+    ("a reading that says its boundary is exhausted", REVIEW_TEMPLATE, ("## Found", "## Boundary\n\nCompleteness: exhausted\n\n## Found"), ("a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing",)),
+    ("a reading that writes a query off its form", REVIEW_TEMPLATE, ("## Found", "## Boundary\n\nQuery: a planted one, top 20\n\n## Found"), ("the Boundary writes a query off its form",)),
+    ("a reading that writes a query in its form", REVIEW_TEMPLATE, ("## Found", "## Boundary\n\nQuery: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n\n## Found"), ()),
+    ("a fetch pending for a work read in full", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, [planted9999].\n- Read: ran by the agent, the one work whole.\n"), ("the fetch of [planted9999] is pending, and Found does not hold it below full depth",)),
+    ("a fetch pending that names no key", REVIEW_TEMPLATE, ("- Read: ran by the agent, the one work whole.\n", "- Fetch: handed to the owner, pending, one paper.\n- Read: ran by the agent, the one work whole.\n"), ("a fetch is pending and its line names no key",)),
+    ("the paper review as it stands", PAPER_TEMPLATE, (), ()),
+    ("a paper review with no nearest review", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.\n", ""), ("the Boundary carries a line Nearest review: [key] with what this pass adds, or Nearest review: none found",)),
+    ("a nearest review named in words", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: a survey somebody wrote."), ("the Boundary carries a line Nearest review: [key] with what this pass adds, or Nearest review: none found",)),
+    ("a nearest review by its key with what the pass adds", PAPER_TEMPLATE, ("Nearest review: none found, the planted slice has none.", "Nearest review: [planted9999], which covered the slice to 2025; this pass adds the year since."), ()),
+    ("a paper review with no seeds line", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]\n", ""), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys",)),
+    ("a paper review whose seeds are counted as a tested search counts them", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys",)),
+    ("two seeds counted and one named", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999]"), ("the seeds line says 2 named but names 1 key(s)",)),
+    ("a seed Found does not name", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted8888]"), ("seed [planted8888] is not among the keys Found names",)),
+    ("a seed marked mis-chosen that Found names", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 1 named, [planted9999] (mis-chosen)"), ("seed [planted9999] is marked mis-chosen and still among the keys Found names",)),
+    ("two seeds, one mis-chosen and left out of Found", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "Seeds: 2 named, [planted9999], [planted8888] (mis-chosen)"), ()),
+    ("the seeds line written as an item of a list", PAPER_TEMPLATE, ("Seeds: 1 named, [planted9999]", "- Seeds: 1 named, [planted9999]"), ("the Boundary writes its Seeds line as an item of a list", "the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys")),
+    ("a round written as an item of a list behind a label", PAPER_TEMPLATE, ("Round 1: from 1,", "- Citations, in the planted index: Round 1: from 1,"), ("the Boundary writes its Round 1 line as an item of a list", "the rounds are numbered from one in the order they ran, and round 2 stands where round 1 belongs")),
+    ("a paper review with no rounds", PAPER_TEMPLATE, ("Round 1: from 1, candidates 4, new 1\nRound 2: from 1, candidates 2, new 0\n", ""), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a round whose candidates are a word", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates four, new 1"), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N",)),
+    ("a third round where the second belongs", PAPER_TEMPLATE, ("Round 2: from 1,", "Round 3: from 1,"), ("the rounds are numbered from one in the order they ran, and round 3 stands where round 2 belongs",)),
+    ("a round that enters more than it found", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates 4, new 5"), ("round 1 entered 5 of 4 candidates",)),
+    ("a round that enters nothing before the last", PAPER_TEMPLATE, ("candidates 4, new 1", "candidates 4, new 0"), ("round 1 entered nothing and another round follows it",)),
+    ("a quick search with no query", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", ""), ("the quick search ran and the Boundary writes each query on a line Query: <as typed> in <where> on YYYY-MM-DD, top N read",)),
+    ("a query with no index and no day", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: planted combination, top 20\n"), ("the Boundary writes a query off its form",)),
+    ("a second query off its form", PAPER_TEMPLATE, ("Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\nQuery: a second one, top 20\n"), ("the Boundary writes a query off its form",)),
+    ("a novelty hunt with no Differences", PAPER_TEMPLATE, ("## Differences", "## Neighbors"), ("the novelty hunt ran and the record has no section '## Differences'",)),
+    ("a difference from a work Found does not name", PAPER_TEMPLATE, ("- [planted9999]: does", "- [planted8888]: does"), ("the difference line of [planted8888] names a work Found does not",)),
+    ("a difference that rests on an abstract", PAPER_TEMPLATE, ("- [planted9999] full", "- [planted9999] abstract"), ("the difference line of [planted9999] rests on a work read at abstract depth",)),
+    ("a difference from a work whose full text is pending", PAPER_TEMPLATE, ("- [planted9999] full\n\n## Differences\n\n- [planted9999]: does", "- [planted9999] abstract\n\n## Differences\n\n- [planted9999]: the full text is pending, and by its abstract it does"), ()),
+    ("a grey scan with no stopping rule", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran"), ("the grey scan ran and the Boundary carries no line Grey stop: with the stopping rule it ran under",)),
+    ("a grey scan with its stopping rule", PAPER_TEMPLATE, ("- Triage: ran", "- Grey scan: ran by the agent, two sources.\n- Triage: ran", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\n", "Query: \"planted combination\" in the planted index on 2026-01-01, top 20 read\nGrey stop: twenty consecutive results with nothing new.\n"), ()),
+    ("a paper review with no novelty hunt", PAPER_TEMPLATE, ("- Novelty hunt: ran by the agent, one neighbor.\n", ""), ("is named a paper review and its chain did not run Novelty hunt, which that type cannot go without; the chain as it ran is one of reading, feasibility scan, custom",)),
+    ("the systematic review as it stands", COUNTED_TEMPLATE, (), ()),
+    ("a rapid review with its concessions written", COUNTED_TEMPLATE, ("Path: systematic review", "Path: rapid review", "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: skipped, one reader screened.\n", "- Citations: ran by the agent, one round.\n", "- Citations: skipped, the date left no time.\n", "- Completeness check: ran by the agent, against the planted list.\n", "- Completeness check: skipped, no list was at hand.\n", "Round 1: from 1, candidates 3, new 0\n", "", "Completeness: exhausted", "Completeness: judgment"), ()),
+    ("a rapid review with no line for its second reader", COUNTED_TEMPLATE, ("Path: systematic review", "Path: rapid review", "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: skipped, one reader screened.\n", "- Citations: ran by the agent, one round.\n", "- Citations: skipped, the date left no time.\n", "- Completeness check: ran by the agent, against the planted list.\n", "- Completeness check: skipped, no list was at hand.\n", "Round 1: from 1, candidates 3, new 0\n", "", "Completeness: exhausted", "Completeness: judgment", "- Second reader: skipped, one reader screened.\n", ""), ("a rapid review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none",)),
+    ("a systematic review whose second reader was skipped", COUNTED_TEMPLATE, ("- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: skipped, no second reader was at hand.\n"), ("is named a systematic review and its chain did not run Second reader, which that type cannot go without", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("an exhausted boundary whose second reader is still out", COUNTED_TEMPLATE, ("- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: handed to the owner, pending, the same record.\n"), ("a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing",)),
+    ("a second reader that links no log", COUNTED_TEMPLATE, ("- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: ran by the agent, a sample of one.\n"), ("the second reader ran and its line links no log the screening folder holds",)),
+    ("an exhausted boundary whose last round entered one", COUNTED_TEMPLATE, ("candidates 3, new 0", "candidates 3, new 1"), ("a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing",)),
+    ("an exhausted boundary with no round", COUNTED_TEMPLATE, ("Round 1: from 1, candidates 3, new 0\n", ""), ("the citations ran and the Boundary counts each round on a line Round N: from N, candidates N, new N", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a completeness check with no line", COUNTED_TEMPLATE, ("Completeness: exhausted\n", ""), ("the completeness check ran and the Boundary ends with no line Completeness: exhausted or Completeness: judgment",)),
+    ("a counted search with no funnel", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1\n", ""), ("the Boundary carries a line Flow: retrieved N, screened N, entered N, read in full N before its Completeness line",)),
+    ("a funnel that rises at its first step", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1,", "Flow: retrieved 1, screened 2,"), ("the funnel never rises, retrieved 1, screened 2, entered 1, read in full 1", "the funnel says screened 2 but the log passes 1 record(s) at the abstract stage")),
+    ("a funnel that enters none where Found names one", COUNTED_TEMPLATE, ("Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 3, screened 1, entered 0, read in full 0"), ("the funnel says entered 0 but Found names 1 key(s)", "the funnel says read in full 0 but Found marks 1 key(s) full")),
+    ("a funnel that reads none in full where Found marks one", COUNTED_TEMPLATE, ("read in full 1", "read in full 0"), ("the funnel says read in full 0 but Found marks 1 key(s) full",)),
+    ("a tested search whose seeds are only named", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found, [planted9999]", "Seeds: 1 named, [planted9999]"), ("the seeds were named and the Boundary carries no line Seeds: N fixed, N indexed, N found, followed by the seeds' keys",)),
+    ("seeds tested that rise at their second step", COUNTED_TEMPLATE, ("Seeds: 1 fixed, 1 indexed, 1 found,", "Seeds: 1 fixed, 2 indexed, 1 found,"), ("the seeds never rise, fixed 1, indexed 2, found 1",)),
+    ("a screen with no screening line", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)\n", ""), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening line that links nothing", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: none"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a screening log the folder lacks", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2025-01-01-nothing-here.md)"), ("names a screening log ../screening/2025-01-01-nothing-here.md, which does not exist",)),
+    ("a screening log outside the screening folder", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../QUESTIONS.md)"), ("the screening log ../QUESTIONS.md lives outside docs/screening/, the one folder that holds one",)),
+    ("a mapping study whose Found is a list", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study"), ("a mapping study writes Found as a table, the key, its depth and the facets it classified by",)),
+    ("a mapping study whose Found is a table", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |"), ()),
+    ("a multivocal review with no grey scan", COUNTED_TEMPLATE, ("Path: systematic review", "Path: multivocal review"), ("is named a multivocal review and its chain did not run Grey scan, which that type cannot go without", "a multivocal review writes Found as a table, the key, its depth and the facets it classified by")),
+    ("a multivocal review whose Found is a list", COUNTED_TEMPLATE, ("- Citations: ran by the agent, one round.\n", "- Grey scan: ran by the agent, two sources.\n- Citations: ran by the agent, one round.\n", "Round 1: from 1,", "Grey stop: twenty consecutive results with nothing new.\nRound 1: from 1,", "Path: systematic review", "Path: multivocal review"), ("a multivocal review writes Found as a table, the key, its depth and the facets it classified by",)),
+    ("a multivocal review whose Found is a table", COUNTED_TEMPLATE, ("- Citations: ran by the agent, one round.\n", "- Grey scan: ran by the agent, two sources.\n- Citations: ran by the agent, one round.\n", "Round 1: from 1,", "Grey stop: twenty consecutive results with nothing new.\nRound 1: from 1,", "Path: systematic review", "Path: multivocal review", "- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |"), ()),
+    ("a systematic review with no line for its second reader", COUNTED_TEMPLATE, ("- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", ""), ("is named a systematic review and its chain did not run Second reader, which that type cannot go without", "a systematic review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a mapping study with no line for its second reader", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", ""), ("a mapping study writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none", "a mapping study writes Found as a table, the key, its depth and the facets it classified by", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a multivocal review with no line for its second reader", COUNTED_TEMPLATE, ("Path: systematic review", "Path: multivocal review", "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", ""), ("is named a multivocal review and its chain did not run Grey scan, which that type cannot go without", "a multivocal review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none", "a multivocal review writes Found as a table, the key, its depth and the facets it classified by", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a tertiary review with no line for its second reader", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", ""), ("a tertiary review writes a line for every block of the systematic review's core, run or skipped with its reason, and Second reader has none", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a custom pass that ran the counted search", COUNTED_TEMPLATE, ("Path: systematic review", "Path: custom"), ()),
+    ("a custom pass that counts a funnel with no screen", COUNTED_TEMPLATE, ("Path: systematic review", "Path: custom", "- Screen: ran by the agent, one record.\n", ""), ("counts a funnel, and a funnel is counted by a string search that was screened", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a custom pass that counts a funnel with no string search", COUNTED_TEMPLATE, ("Path: systematic review", "Path: custom", "- String search: ran by the agent, one string in one index.\n", ""), ("the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys", "counts a funnel, and a funnel is counted by a string search that was screened", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a boundary of judgment whose second reader is still out", COUNTED_TEMPLATE, ("- Second reader: ran by the agent, the same record in [the second log](../screening/2026-01-01-planted-log-second-look.md).\n", "- Second reader: handed to the owner, pending, the same record.\n", "Completeness: exhausted", "Completeness: judgment"), ()),
+    ("a string search handed over and returned", COUNTED_TEMPLATE, ("- String search: ran by the agent, one string in one index.\n", "- String search: handed to the owner, returned, one string in a licensed index.\n"), ()),
+    ("a pass that extends another and names no day", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1."), ("the Slice names the date it extends from, as from YYYY-MM-DD, set before the day the prior pass ran by the lag of the index searched",)),
+    ("a pass that extends another, a document of another kind linked beside it", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends [the prior pass](2025-12-01-planted-prior.md) over the planted slice of question 1 from 2025-11-01. Its questions stand in [the questions file](../QUESTIONS.md)."), ()),
+    ("a pass that extends a file of its folder that is no record", REVIEW_TEMPLATE, ("Date: 2026-01-01", "Date: 2026-01-02", "First pass over the planted slice of question 1.", "Extends the reading kept in [the notes](notes.txt) over the planted slice of question 1 from 2025-11-01."), ("the Slice names the prior pass it extends or says First pass",)),
+    ("a feasibility scan with every block of its core", PAPER_TEMPLATE, ("Path: paper review", "Path: feasibility scan"), ()),
+    ("a feasibility scan that ran no reviews", PAPER_TEMPLATE, ("Path: paper review", "Path: feasibility scan", "- Reviews: ran by the agent, none stands near.\n", ""), ("is named a feasibility scan and its chain did not run Reviews, which that type cannot go without",)),
+    ("a feasibility scan that ran no quick search", PAPER_TEMPLATE, ("Path: paper review", "Path: feasibility scan", "- Quick search: ran by the agent, one query.\n", ""), ("is named a feasibility scan and its chain did not run Quick search, which that type cannot go without",)),
+    ("a feasibility scan that ran no triage", PAPER_TEMPLATE, ("Path: paper review", "Path: feasibility scan", "- Triage: ran by the agent, one core work.\n", ""), ("is named a feasibility scan and its chain did not run Triage, which that type cannot go without; the chain as it ran is one of reading, novelty check, custom",)),
+    ("a feasibility scan that read nothing", PAPER_TEMPLATE, ("Path: paper review", "Path: feasibility scan", "- Read: ran by the agent, the core work whole.\n", ""), ("is named a feasibility scan and its chain did not run Read, which that type cannot go without",)),
+    ("a paper review that ran no seeds", PAPER_TEMPLATE, ("- Seeds: ran by the owner, one work.\n", ""), ("is named a paper review and its chain did not run Seeds, which that type cannot go without",)),
+    ("a paper review that ran no reviews", PAPER_TEMPLATE, ("- Reviews: ran by the agent, none stands near.\n", ""), ("is named a paper review and its chain did not run Reviews, which that type cannot go without",)),
+    ("a paper review that ran no citations", PAPER_TEMPLATE, ("- Citations: ran by the agent, two rounds.\n", ""), ("is named a paper review and its chain did not run Citations, which that type cannot go without",)),
+    ("a paper review that ran no quick search", PAPER_TEMPLATE, ("- Quick search: ran by the agent, one query.\n", ""), ("is named a paper review and its chain did not run Quick search, which that type cannot go without",)),
+    ("a paper review that ran no triage", PAPER_TEMPLATE, ("- Triage: ran by the agent, one core work.\n", ""), ("is named a paper review and its chain did not run Triage, which that type cannot go without",)),
+    ("a paper review that read nothing", PAPER_TEMPLATE, ("- Read: ran by the agent, the core work whole.\n", ""), ("is named a paper review and its chain did not run Read, which that type cannot go without",)),
+    ("a tertiary review with every block of its core", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review"), ()),
+    ("a tertiary review with Reviews skipped", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- Reviews: ran by the agent, none stands near.\n", "- Reviews: skipped, the date left no time.\n"), ("is named a tertiary review and its chain did not run Reviews, which that type cannot go without", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a tertiary review with Seeds skipped", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- Seeds: ran by the owner, one work.\n", "- Seeds: skipped, the date left no time.\n"), ("is named a tertiary review and its chain did not run Seeds, which that type cannot go without", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a tertiary review with String search skipped", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- String search: ran by the agent, one string in one index.\n", "- String search: skipped, the date left no time.\n"), ("is named a tertiary review and its chain did not run String search, which that type cannot go without", "the seeds were named and the Boundary carries no line Seeds: N named, followed by the seeds' keys", "counts a funnel, and a funnel is counted by a string search that was screened", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a tertiary review with Screen skipped", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- Screen: ran by the agent, one record.\n", "- Screen: skipped, the date left no time.\n"), ("is named a tertiary review and its chain did not run Screen, which that type cannot go without", "counts a funnel, and a funnel is counted by a string search that was screened", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a tertiary review with Read skipped", COUNTED_TEMPLATE, ("Path: systematic review", "Path: tertiary review", "- Read: ran by the agent, the one work whole.\n", "- Read: skipped, the date left no time.\n"), ("is named a tertiary review and its chain did not run Read, which that type cannot go without", "a boundary is exhausted only where the chain ran the systematic review's core whole, none of it skipped or pending, and its last round of citations entered nothing")),
+    ("a type named on the line above the date", REVIEW_TEMPLATE, ("Date: 2026-01-01\nPath: reading\n", "Path: reading\nDate: 2026-01-01\n"), ()),
+    ("a completeness line with a line of text straight after it", COUNTED_TEMPLATE, ("Completeness: exhausted\n", "Completeness: exhausted\nA closing note on the boundary.\n"), ()),
+    ("a mapping study whose table marks an abstract and a work at second hand", COUNTED_TEMPLATE, ("Path: systematic review", "Path: mapping study", "- [planted9999] full", "| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | full | x |\n| [planted8888] | abstract | y |\n| [planted7777] | secondary | z |", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 9, screened 3, entered 3, read in full 1", "Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-rows.md)"), ()),
+    ("a counted search with one work read in full and one by its abstract", COUNTED_TEMPLATE, ("- [planted9999] full", "- [planted9999] full\n- [planted8888] abstract", "Flow: retrieved 1, screened 1, entered 1, read in full 1", "Flow: retrieved 9, screened 3, entered 2, read in full 1", "Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-rows.md)"), ()),
+    ("a screening line that closes its link twice", COUNTED_TEMPLATE, ("Screening: [the log](../screening/2026-01-01-planted-log.md)", "Screening: [the log](../screening/2026-01-01-planted-log.md))"), ("the screen ran and the Boundary carries no line Screening: [the log](../screening/YYYY-MM-DD-title.md)",)),
+    ("a Boundary whose words name its own heading", PAPER_TEMPLATE, ("The planted work and its citations in one index.\n", "The planted work, as ## Boundary asks of it, in one index.\n"), ()),
+    ("an exhausted boundary beside a block its type does not ask for, skipped", COUNTED_TEMPLATE, ("- Checks: ran", "- Fetch: skipped, the copy was in hand.\n- Checks: ran"), ()),
+    ("a custom pass that read nothing and entered nothing", REVIEW_TEMPLATE, ("Path: reading", "Path: custom", "- Read: ran by the agent, the one work whole.\n", "", "- [planted9999] full", "Nothing was entered."), ()),
+)
+
+
+def pass_desk() -> dict[str, str]:
+    """The files the points of a pass are read beside, in a folder of the proof's own making: a pass to extend, the two logs a counted pass links, a log whose name holds a space, the log of rows at every edge, a log with no row, and a document of another folder."""
+    log = SCREENING_LOG.format(header=LOG_HEADER, rows=ONE_PASSED)
+    return {
+        "docs/reviews/2025-12-01-planted-prior.md": REVIEW_TEMPLATE.replace("Date: 2026-01-01", "Date: 2025-12-01"),
+        "docs/screening/2026-01-01-planted-log.md": log,
+        "docs/screening/2026-01-01-planted-log-second-look.md": log,
+        "docs/screening/2026-01-01 planted spaced.md": log,
+        "docs/screening/2026-01-01-planted-rows.md": SCREENING_LOG.format(header=LOG_HEADER, rows=PASS_ROWS),
+        "docs/screening/2026-01-01-planted-empty.md": SCREENING_LOG.format(header=LOG_HEADER, rows=""),
+        "docs/QUESTIONS.md": "# Questions\n",
+    }
+
+
+def read_as(said: list[str], due: tuple[str, ...]) -> bool:
+    """Whether the lines said are the lines due, one for one, each due line given by the words it opens with."""
+    left = list(said)
+    for start in sorted(due, key=len, reverse=True):
+        match = next((line for line in left if line.startswith(start)), None)
+        if match is None:
+            return False
+        left.remove(match)
+    return not left
+
+
+def prove_pass_points() -> int:
+    """Each point of the rules for one pass, read without a run from a pass of the proof's own making, raises its findings and no other, and a pass the rules must take raises none."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        desk = Path(scratch)
+        for rel, text in pass_desk().items():
+            (desk / rel).parent.mkdir(parents=True, exist_ok=True)
+            (desk / rel).write_text(text, encoding="utf-8")
+        for name, template, changes, due in PASS_POINTS:
+            problems: list[str] = []
+            check_review(problems, PASS_POINT, desk / PASS_POINT, changed(template, changes), [1])
+            said = [problem.removeprefix(f"{PASS_POINT}: ") for problem in problems]
+            if not read_as(said, due):
+                failures += broken(f"of {name} the rules of a pass said {said or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# The points of the rule that holds the guide's table of types to this audit's own, each read without a run from
+# a guide of the proof's own making: the table written from this audit's table, changed at one point, the old
+# words for the new, and what the rule is then due to say after the guide's name.
+MENU_POINTS: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("the table as the audit holds it", (), ()),
+    ("a row that opens past the margin", ("| Reading | The works are in hand | Read | What those works say |", " | Reading | The works are in hand | Read | What those works say |"), ("the table of types does not list reading, a type this audit holds a record to",)),
+    ("a row with words after its last bar", ("| Reading | The works are in hand | Read | What those works say |", "| Reading | The works are in hand | Read | What those works say | and more"), ("the table of types does not list reading, a type this audit holds a record to",)),
+    ("a row with spaces after its last bar", ("| Reading | The works are in hand | Read | What those works say |", "| Reading | The works are in hand | Read | What those works say |  "), ()),
+    ("a row with two spaces after its type", ("| Reading | The works are in hand | Read | What those works say |", "| Reading  | The works are in hand | Read | What those works say |"), ("the table of types does not list reading, a type this audit holds a record to",)),
+    ("a type named by one capital letter", ("| Custom | No type above fits | None | Only what its blocks bought |", "| X | No type at all | Read | Nothing |\n| Custom | No type above fits | None | Only what its blocks bought |"), ()),
+    ("a type of two words the audit does not know", ("| Custom | No type above fits | None | Only what its blocks bought |", "| Browse freely | No type at all | Read | Nothing |\n| Custom | No type above fits | None | Only what its blocks bought |"), ("the table of types lists browse freely, a type this audit does not know",)),
+    ("a row that says nothing of when", ("| Reading | The works are in hand | Read | What those works say |", "| Reading |  | Read | What those works say |"), ()),
+    ("a row that says nothing of what it may say", ("| Reading | The works are in hand | Read | What those works say |", "| Reading | The works are in hand | Read |  |"), ()),
+    ("a row with no core written", ("| Custom | No type above fits | None | Only what its blocks bought |", "| Custom | No type above fits |  | Only what its blocks bought |"), ("the table gives the custom another core than this audit holds it to, none",)),
+    ("a core named in another order", ("Citations or Quick search, Read, Novelty hunt", "Novelty hunt, Read, Quick search or Citations"), ()),
+    ("a core with a block too many", ("| Reading | The works are in hand | Read | What those works say |", "| Reading | The works are in hand | Read, Fetch | What those works say |"), ("the table gives the reading another core than this audit holds it to, Read",)),
+    ("a core with either of two blocks where one is due", ("| Reading | The works are in hand | Read | What those works say |", "| Reading | The works are in hand | Read or Fetch | What those works say |"), ("the table gives the reading another core than this audit holds it to, Read",)),
+    ("the table under another heading", ("## The types", "## The kinds"), ("the table of types does not list custom, a type this audit holds a record to", "the table of types does not list feasibility scan, a type this audit holds a record to", "the table of types does not list mapping study, a type this audit holds a record to", "the table of types does not list multivocal review, a type this audit holds a record to", "the table of types does not list novelty check, a type this audit holds a record to", "the table of types does not list paper review, a type this audit holds a record to", "the table of types does not list rapid review, a type this audit holds a record to", "the table of types does not list reading, a type this audit holds a record to", "the table of types does not list systematic review, a type this audit holds a record to", "the table of types does not list tertiary review, a type this audit holds a record to")),
+    ("a type of one word the audit does not know", ("| Custom | No type above fits | None | Only what its blocks bought |", "| Browse | Nothing fits | Read | What it likes |\n| Custom | No type above fits | None | Only what its blocks bought |"), ("the table of types lists browse, a type this audit does not know",)),
+)
+
+
+def menu_guide() -> str:
+    """A guide whose table of types is this audit's own, a row for each type with its core, the header above them and a section after."""
+    cells = {"reading": ("The works are in hand", "What those works say"), "custom": ("No type above fits", "Only what its blocks bought")}
+    rows = "".join(
+        f"| {name.capitalize()} | {cells.get(name, ('A planted purpose', ''))[0]} | {', '.join(' or '.join(group) for group in core) or 'None'} | {cells.get(name, ('', 'A planted say'))[1]} |\n"
+        for name, core in CORES.items()
+    )
+    return f"# Planted guide\n\n## The types\n\nThe planted table of types.\n\n| Type | Ask for it when | Core blocks | What it may say |\n| --- | --- | --- | --- |\n{rows}\n## After the table\n\nNothing more.\n"
+
+
+def prove_menu_points() -> int:
+    """Each point of the rule for the guide's table of types, read without a run from a guide of the proof's own making, raises its findings and no other, a table the rule must take raises none, and a tree with no guide is held to no table."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        desk = Path(scratch)
+        (desk / "docs").mkdir()
+        unguided: list[str] = []
+        check_path_menu(unguided, desk)
+        if unguided:
+            failures += broken(f"a tree with no guide of a pass was held to a table of types: {unguided[:2]}")
+        for name, changes, due in MENU_POINTS:
+            (desk / "docs/PASSES.md").write_text(changed(menu_guide(), changes), encoding="utf-8")
+            problems: list[str] = []
+            check_path_menu(problems, desk)
+            said = [problem.removeprefix("docs/PASSES.md: ") for problem in problems]
+            if not read_as(said, due):
+                failures += broken(f"of {name} the rule of the table of types said {said or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# The points of the rules for the questions file and for the numbered records, each read without a run over a
+# desk of the proof's own making: a questions file with an aim, a question a claim serves, one not yet conjectured
+# and one withdrawn by its record, with that claim and that record. A point is the desk's files changed, a path to
+# its new text or to nothing where the file goes, and what the two rules are then due to say.
+LEDGER_DESK: dict[str, str] = {
+    "docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n",
+    "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n",
+    "docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n",
+}
+LEDGER_POINTS: tuple[tuple[str, dict[str, str | None], tuple[str, ...]], ...] = (
+    ("the desk as it stands", {}, ()),
+    ("a questions file with no aim", {"docs/QUESTIONS.md": "# Questions\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: opens with no aim",)),
+    ("a questions file whose aim is spaces", {"docs/QUESTIONS.md": "# Questions\n\n   \n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: opens with no aim",)),
+    ("a questions file that asks nothing", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim.\n\n## Open\n\nNothing yet.\n"}, ("docs/QUESTIONS.md: asks no question", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
+    ("questions numbered with a gap", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 4. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: questions are numbered 1, 2, 4",)),
+    ("questions numbered from two", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 2. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: questions are numbered 2, 2, 3",)),
+    ("a question numbered twice", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 1. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: questions are numbered 1, 1, 3",)),
+    ("a question's heading quoted inside a line", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nAs ### 9. Something quoted says, nothing is asked here.\n"}, ()),
+    ("a heading with no number", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\n### . A heading with no number\n\nNothing is asked here.\n"}, ()),
+    ("a numbered heading with no words", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\n### 4. \n\nNothing is asked here.\n"}, ()),
+    ("a tenth question", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n### 4. Planted question 4?\n\nNot yet conjectured.\n\n### 5. Planted question 5?\n\nNot yet conjectured.\n\n### 6. Planted question 6?\n\nNot yet conjectured.\n\n### 7. Planted question 7?\n\nNot yet conjectured.\n\n### 8. Planted question 8?\n\nNot yet conjectured.\n\n### 9. Planted question 9?\n\nNot yet conjectured.\n\n### 10. Planted question 10?\n\nNot yet conjectured.\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a question with nothing under it", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 2 names no claim",)),
+    ("a question that names no claim and says so in other words", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNothing is conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 2 names no claim",)),
+    ("a question withdrawn with no record", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn.\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 3 is withdrawn without the record that withdrew it",)),
+    ("a question withdrawn by an inherited record", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [inherited 0005](inherited/0005-planted-2nd.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a question withdrawn by a record with no name after its number", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 3 is withdrawn without the record that withdrew it",)),
+    ("a question withdrawn by a record read through an anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md#decision).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a question withdrawn by a record read through an empty anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md#).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a question withdrawn by a record whose anchor holds a space", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md#the decision).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 3 is withdrawn without the record that withdrew it",)),
+    ("a question withdrawn by a record of another folder", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [a claim](claims/0001-planted-holds.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 3 is withdrawn without the record that withdrew it",)),
+    ("a question withdrawn by a record a folder above", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](../decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a claim linked through an anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#evidence) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a claim linked through an empty anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a claim linked through an anchor that holds a space", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#the evidence) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 1 names no claim", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
+    ("a claim linked from a folder above", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](../claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a claim linked by a name with no words after its number", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 1 names no claim", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
+    ("a claim linked by a number of three digits", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 001](claims/001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 1 names no claim", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
+    ("a claim whose name holds a digit, linked from the second question", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\n[Claim 0002](claims/0002-planted-2nd.md) says so.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n", "docs/claims/0002-planted-2nd.md": "# 0002. Planted second\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim no question links", {"docs/claims/0002-planted-alone.md": "# 0002. Planted alone\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0002-planted-alone.md: is linked from no question in docs/QUESTIONS.md",)),
+    ("a superseded claim no question links", {"docs/claims/0002-planted-old.md": "# 0002. Planted old\n\nStatus: Superseded by 0001\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim linked from the closing section alone", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nSee [claim 0002](claims/0002-planted-noted.md).\n", "docs/claims/0002-planted-noted.md": "# 0002. Planted noted\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0002-planted-noted.md: is linked from no question in docs/QUESTIONS.md",)),
+    ("a claim that is a conjecture with no evidence", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nNone.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a conjecture that carries evidence", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: a Conjecture carries evidence",)),
+    ("a supported claim with no evidence", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nNone.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: a settled claim has no evidence",)),
+    ("a refuted claim that says what would reopen it", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Refuted\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nA new run would reopen it.\n"}, ()),
+    ("a refuted claim with no word of reopening", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Refuted\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: a Refuted claim names no reopening condition",)),
+    ("a stale claim", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Stale\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a superseded claim with no evidence", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Superseded by 0002\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nNone.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim superseded by a number of three digits", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Superseded by 002\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no legal Status line",)),
+    ("a claim superseded by a number of five digits", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Superseded by 00002\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no legal Status line",)),
+    ("a claim whose status runs on", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported by the evidence\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no legal Status line",)),
+    ("a claim whose status stands inside a line", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nIts Status: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no legal Status line",)),
+    ("a claim with a status off the list", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Proven\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no legal Status line",)),
+    ("a claim with no date", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: no Date line",)),
+    ("a claim with no Claim section", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Statement\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: section '## Claim' missing",)),
+    ("a claim with no Evidence section", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Proof\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: section '## Evidence' missing",)),
+    ("a claim with no Threats section", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Risks\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: section '## Threats' missing",)),
+    ("a decision superseded by another", {"docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nStatus: Superseded by 0002\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ()),
+    ("a decision superseded by nothing named", {"docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nStatus: Superseded by \nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0001-planted-withdrawal.md: no legal Status line",)),
+    ("a decision whose status runs on", {"docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nStatus: Accepted in part\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0001-planted-withdrawal.md: no legal Status line",)),
+    ("a decision whose status stands inside a line", {"docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nIts Status: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0001-planted-withdrawal.md: no legal Status line",)),
+    ("a decision with no date", {"docs/decisions/0001-planted-withdrawal.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0001-planted-withdrawal.md: no Date line",)),
+    ("an inherited record with a claim's status", {"docs/inherited/0005-planted-2nd.md": "# 0001. Planted withdrawal\n\nStatus: Supported\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/inherited/0005-planted-2nd.md: no legal Status line",)),
+    ("a record with no name after its number", {"docs/decisions/0002-.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0002-.md: name breaks NNNN-kebab-title.md",)),
+    ("a record named past its ending", {"docs/decisions/0002-planted.md.old.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0002-planted.md.old.md: name breaks NNNN-kebab-title.md",)),
+    ("a record named with a capital", {"docs/decisions/0002-Planted.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/0002-Planted.md: name breaks NNNN-kebab-title.md",)),
+    ("a record named with digits and hyphens", {"docs/decisions/0002-planted-2nd-take.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ()),
+    ("a record with a number of three digits", {"docs/decisions/002-planted.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/002-planted.md: name breaks NNNN-kebab-title.md",)),
+    ("two decisions under one number", {"docs/decisions/0001-planted-twin.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/decisions/: 0001-planted-twin.md and 0001-planted-withdrawal.md share the number 0001; renumber the newer record",)),
+    ("two inherited records under one number", {"docs/inherited/0001-planted-first.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n", "docs/inherited/0001-planted-twin.md": "# 0001. Planted withdrawal\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nThe third question is withdrawn.\n"}, ("docs/inherited/: 0001-planted-first.md and 0001-planted-twin.md share the number 0001; recopy the folder whole from the template",)),
+    ("two claims under one number", {"docs/claims/0001-planted-twin.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ("docs/claims/: 0001-planted-holds.md and 0001-planted-twin.md share the number 0001; renumber the newer record",)),
+    ("a decision and a claim under one number", {}, ()),
+    ("a question whose section names a heading inside a line", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\nAs ## Open says, [Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("an aim on the line under the title", {"docs/QUESTIONS.md": "# Questions\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("a tree with no questions file", {"docs/QUESTIONS.md": None}, ()),
+    ("a conjecture whose threats name the Evidence heading", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nNone.\n\n## Threats\n\nAs ## Evidence says, nothing stands under it yet.\n"}, ()),
+)
+
+
+def prove_ledger_points() -> int:
+    """Each point of the rules for the questions file and the numbered records, read without a run over a desk of the proof's own making, raises its findings and no other, and a desk the rules must take raises none; the questions a desk asks are read by their numbers, and none where it has no questions file."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        desk = Path(scratch)
+        unasked = asked_questions(desk)
+        (desk / "docs").mkdir()
+        (desk / QUESTIONS_FILE).write_text(LEDGER_DESK[QUESTIONS_FILE], encoding="utf-8")
+        if unasked or asked_questions(desk) != [1, 2, 3]:
+            failures += broken(f"the questions a desk asks were read as {unasked} with no questions file and {asked_questions(desk)} with its three")
+    for name, changes, due in LEDGER_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = Path(scratch)
+            for rel, text in (LEDGER_DESK | changes).items():
+                if text is not None:
+                    (desk / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (desk / rel).write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            check_questions(problems, desk)
+            check_records(problems, desk)
+        if not read_as(problems, due):
+            failures += broken(f"of {name} the rules of the questions and the records said {problems or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# The points of the rules for the living documents, each read without a run over a desk of the proof's own
+# making. The desk's documents are written out by name, since a desk cut from this audit's own list would follow
+# it, and with them stand an upstream file, a manifest, a guide whose index has a row for each, and a state file.
+LIVING_NAMES = (
+    "AGENTS.md", "README.md", "STATE.md", "docs/QUESTIONS.md", "docs/ARCHITECTURE.md", "docs/BIBLIOGRAPHY.md", "docs/CONVENTIONS.md", "docs/LIVING.md", "docs/RECORDS.md", "docs/REVIEWS.md", "docs/SOURCES.md", "docs/PROSE.md", "docs/BASELINE.md", "docs/INVARIANTS.md",
+)
+LIVING_GUIDE = "# Planted guide\n\n## Documentation index\n\n| Document | What it is |\n| --- | --- |\n" + "".join(f"| [{rel}]({rel}) | Planted. |\n" for rel in (*LIVING_NAMES[1:], "docs/UPSTREAM.md")) + "| [docs/arrows/](docs/arrows/) | The manifests. |\n\n## Commands\n\nNone.\n"
+# Two thousand and one words, and two thousand, written out for the same reason.
+PAST_BUDGET, AT_BUDGET = "word " * 2001, "word " * 2000
+
+
+def living_desk() -> dict[str, str]:
+    """The files of the desk the living documents' points are read over."""
+    desk = {rel: f"# Planted {rel}\n\nA planted line.\n" for rel in (*LIVING_NAMES, "docs/UPSTREAM.md", "docs/arrows/planted.md")}
+    return desk | {"AGENTS.md": LIVING_GUIDE, "STATE.md": STATE_CANON}
+
+
+def past_budget(rel: str) -> str:
+    """One of the desk's documents a word past the budget, in the shape its own rules ask of it."""
+    if rel == "STATE.md":
+        return STATE_CANON.replace("- Nothing in flight.", f"- {PAST_BUDGET}(2099-01-01)")
+    return LIVING_GUIDE + "\n" + PAST_BUDGET + "\n" if rel == "AGENTS.md" else f"# Planted\n\n{PAST_BUDGET}\n"
+
+
+def living_points() -> list[tuple[str, dict[str, str | None], tuple[str, ...]]]:
+    """Each point as its name, the desk's files changed, a path to its new text or to nothing where the file goes, and what the rules are then due to say."""
+    row = "| [{0}]({0}) | Planted. |\n"
+    folder = "| [docs/arrows/](docs/arrows/) | The manifests. |\n"
+    unlisted = LIVING_GUIDE.replace(row.format("docs/PROSE.md"), "")
+    return [
+        ("the desk as it stands", {}, ()),
+        ("a desk that holds no living document", dict.fromkeys(LIVING_NAMES), ("AGENTS.md: missing living document", "README.md: missing living document", "STATE.md: missing living document", "docs/QUESTIONS.md: missing living document", "docs/ARCHITECTURE.md: missing living document", "docs/BIBLIOGRAPHY.md: missing living document", "docs/CONVENTIONS.md: missing living document", "docs/LIVING.md: missing living document", "docs/RECORDS.md: missing living document", "docs/REVIEWS.md: missing living document", "docs/SOURCES.md: missing living document", "docs/PROSE.md: missing living document", "docs/BASELINE.md: missing living document", "docs/INVARIANTS.md: missing living document", "docs/UPSTREAM.md: not registered in the AGENTS.md index", "docs/arrows/planted.md: not registered in the AGENTS.md index")),
+        ("every document a word past two thousand", {rel: past_budget(rel) for rel in living_desk()}, ("AGENTS.md: 2010 words of prose, budget is 2000", "docs/ARCHITECTURE.md: 2003 words of prose, budget is 2000", "docs/CONVENTIONS.md: 2003 words of prose, budget is 2000", "docs/LIVING.md: 2003 words of prose, budget is 2000", "docs/RECORDS.md: 2003 words of prose, budget is 2000", "docs/REVIEWS.md: 2003 words of prose, budget is 2000", "docs/SOURCES.md: 2003 words of prose, budget is 2000", "docs/PROSE.md: 2003 words of prose, budget is 2000", "docs/BASELINE.md: 2003 words of prose, budget is 2000", "docs/arrows/planted.md: 2003 words of prose, budget is 2000")),
+        ("a document of two thousand words", {"docs/PROSE.md": AT_BUDGET + "\n"}, ()),
+        ("a document of two thousand and one words", {"docs/PROSE.md": PAST_BUDGET + "\n"}, ("docs/PROSE.md: 2001 words of prose, budget is 2000",)),
+        ("a document whose table and fenced block run long", {"docs/PROSE.md": "# Planted\n\n| " + PAST_BUDGET + "|\n\n```text\n" + PAST_BUDGET + "\n```\n\nA line of prose.\n"}, ()),
+        ("a document with a fence that never closes", {"docs/PROSE.md": "# Planted\n\nA line.\n\n```text\n" + PAST_BUDGET + "\n"}, ()),
+        ("documents with no row in the index", {"AGENTS.md": unlisted.replace(row.format("README.md"), "").replace(row.format("STATE.md"), "")}, ("STATE.md: not registered in the AGENTS.md index", "docs/PROSE.md: not registered in the AGENTS.md index")),
+        ("a document named in the guide's words and in no row", {"AGENTS.md": unlisted.replace("None.\n", "See (docs/PROSE.md) in passing.\n")}, ("docs/PROSE.md: not registered in the AGENTS.md index",)),
+        ("a document under docs/ that the list does not name, with its row", {"docs/EXTRA.md": "# Planted\n\nA line.\n", "AGENTS.md": LIVING_GUIDE.replace(folder, row.format("docs/EXTRA.md") + folder)}, ()),
+        ("a document under docs/ that the list does not name, with no row", {"docs/EXTRA.md": "# Planted\n\nA line.\n"}, ("docs/EXTRA.md: not registered in the AGENTS.md index",)),
+        ("a manifest where the index has no row for the folder", {"AGENTS.md": LIVING_GUIDE.replace(folder, "")}, ("docs/arrows/planted.md: not registered in the AGENTS.md index",)),
+        ("a manifest with a row of its own", {"AGENTS.md": LIVING_GUIDE.replace(folder, row.format("docs/arrows/planted.md"))}, ()),
+        ("a manifest past two thousand words", {"docs/arrows/planted.md": f"# Planted\n\n{PAST_BUDGET}\n"}, ("docs/arrows/planted.md: 2003 words of prose, budget is 2000",)),
+        ("a guide with no index", {"AGENTS.md": "# Planted guide\n\nNo index here.\n"}, ("STATE.md: not registered in the AGENTS.md index", "docs/QUESTIONS.md: not registered in the AGENTS.md index", "docs/ARCHITECTURE.md: not registered in the AGENTS.md index", "docs/BIBLIOGRAPHY.md: not registered in the AGENTS.md index", "docs/CONVENTIONS.md: not registered in the AGENTS.md index", "docs/LIVING.md: not registered in the AGENTS.md index", "docs/RECORDS.md: not registered in the AGENTS.md index", "docs/REVIEWS.md: not registered in the AGENTS.md index", "docs/SOURCES.md: not registered in the AGENTS.md index", "docs/PROSE.md: not registered in the AGENTS.md index", "docs/BASELINE.md: not registered in the AGENTS.md index", "docs/INVARIANTS.md: not registered in the AGENTS.md index", "docs/UPSTREAM.md: not registered in the AGENTS.md index", "docs/arrows/planted.md: not registered in the AGENTS.md index")),
+        ("a desk with no guide", {"AGENTS.md": None}, ("AGENTS.md: missing living document", "STATE.md: not registered in the AGENTS.md index", "docs/QUESTIONS.md: not registered in the AGENTS.md index", "docs/ARCHITECTURE.md: not registered in the AGENTS.md index", "docs/BIBLIOGRAPHY.md: not registered in the AGENTS.md index", "docs/CONVENTIONS.md: not registered in the AGENTS.md index", "docs/LIVING.md: not registered in the AGENTS.md index", "docs/RECORDS.md: not registered in the AGENTS.md index", "docs/REVIEWS.md: not registered in the AGENTS.md index", "docs/SOURCES.md: not registered in the AGENTS.md index", "docs/PROSE.md: not registered in the AGENTS.md index", "docs/BASELINE.md: not registered in the AGENTS.md index", "docs/INVARIANTS.md: not registered in the AGENTS.md index", "docs/UPSTREAM.md: not registered in the AGENTS.md index", "docs/arrows/planted.md: not registered in the AGENTS.md index")),
+        ("a file under docs/ that is no markdown", {"docs/notes.txt": "A planted note.\n"}, ()),
+        ("a state file out of its schema", {"STATE.md": STATE_CANON.replace("## Next", "## Queue")}, ("STATE.md: sections are ['Now', 'Queue', 'Deferred', 'Blocked'], not the four the schema fixes",)),
+        ("an index whose own words name its heading", {"AGENTS.md": LIVING_GUIDE.replace("## Documentation index\n\n", "## Documentation index\n\nThe rows under ## Documentation index register a document.\n\n")}, ()),
+    ]
+
+
+def prove_living_points() -> int:
+    """Each point of the rules for the living documents, read without a run over a desk of the proof's own making, raises its findings and no other: every document the list names is missed where the desk lacks it, a document is held to the budget at two thousand words and one unless the rule spares it, a table and a fenced block are not counted, a document is registered by a row of the index and a manifest by its folder's, and the state file is held to its schema."""
+    failures = 0
+    for name, changes, due in living_points():
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = Path(scratch)
+            for rel, text in (living_desk() | changes).items():
+                if text is not None:
+                    (desk / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (desk / rel).write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            check_living(problems, desk)
+        if not read_as(problems, due):
+            failures += broken(f"of {name} the rules of the living documents said {problems or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# The points of the rules for the bibliography, for a cited key and for the standing of a source, each read
+# without a run over a desk of the proof's own making: a bibliography with a floor and an entry of each shape of
+# key and each standing, a supported claim, and a living document that cites them. A point is the desk's files
+# changed, and what the rules are then due to say, a finding as it stands and an advice behind the word advised.
+# The days are written as marks and set when the proof runs, today, ninety days ago and ninety-one.
+SOURCE_DESK: dict[str, str] = {
+    "docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n",
+    "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA reviewed work says so [planted9999].\n\n## Threats\n\nNone known.\n",
+    "docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here.\n",
+}
+SOURCE_POINTS: tuple[tuple[str, dict[str, str | None], tuple[str, ...]], ...] = (
+    ("the desk as it stands", {}, ()),
+    ("a bullet at the margin that is no entry", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- A loose bullet\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md:6: a bullet at the margin that is no entry, so no check reads it",)),
+    ("an entry whose key is not in bold", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- a1999: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md:6: a bullet at the margin that is no entry, so no check reads it", "docs/PROSE.md: cited key [a1999] not in the bibliography")),
+    ("an entry whose key has no colon", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999** A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md:6: a bullet at the margin that is no entry, so no check reads it", "docs/PROSE.md: cited key [a1999] not in the bibliography")),
+    ("an entry with no standing", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [planted9999] closes with no standing",)),
+    ("an entry whose standing is not its last words", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. Source: reviewed. A reviewed work.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [planted9999] closes with no standing",)),
+    ("an entry whose standing has spaces after it", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.  \n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ()),
+    ("an entry of a fourth tier", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, fourth tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [ab-2019] closes with no standing",)),
+    ("a preprint checked on a day that is none", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked 2026-13-01.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [ab12019] names a day that is not a date",)),
+    ("a retraction noticed on a day that is none", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-02-30.\n"}, ("docs/BIBLIOGRAPHY.md: [abc1999d] names a day that is not a date",)),
+    ("an entry whose second line is not indented", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\nits entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [ieee754-2019] closes with no standing",)),
+    ("an entry whose second line is indented by one space", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: [ieee754-2019] closes with no standing",)),
+    ("a floor off the list", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: gold\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: the evidence floor 'gold' is not one of reviewed, preprint, grey, first tier, grey, second tier, grey, third tier",)),
+    ("a floor of retracted", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: retracted\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: the evidence floor 'retracted' is not one of reviewed, preprint, grey, first tier, grey, second tier, grey, third tier",)),
+    ("a floor with spaces after it", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed  \n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ()),
+    ("a floor named inside a line", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nThe Evidence floor: gold\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ()),
+    ("two floor lines, one off the list", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\nEvidence floor: gold\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("docs/BIBLIOGRAPHY.md: the evidence floor 'gold' is not one of reviewed, preprint, grey, first tier, grey, second tier, grey, third tier",)),
+    ("a desk with no bibliography", {"docs/BIBLIOGRAPHY.md": None, "docs/PROSE.md": "# Planted prose\n\nNothing is cited here.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so in a planted run.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a key the bibliography lacks", {"docs/PROSE.md": "# Planted prose\n\nThe works [missing9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here.\n"}, ("docs/PROSE.md: cited key [missing9999] not in the bibliography",)),
+    ("a key the bibliography lacks, in a claim", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [missing9999].\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: cited key [missing9999] not in the bibliography",)),
+    ("a key the bibliography lacks, in a decision and a review", {"docs/decisions/0001-planted.md": "# 0001. Planted\n\nStatus: Accepted\nDate: 2026-01-01\n\nSee [missing9998].\n", "docs/reviews/2026-01-01-planted.md": "# Planted pass\n\nSee [missing9997].\n"}, ("docs/decisions/0001-planted.md: cited key [missing9998] not in the bibliography", "docs/reviews/2026-01-01-planted.md: cited key [missing9997] not in the bibliography")),
+    ("a key the bibliography lacks, in a screening log", {"docs/screening/2026-01-01-planted.md": "# Planted log\n\nSee [missing9996].\n"}, ()),
+    ("a key in a code span and in a fenced block", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, and `[missing9999]` is the form.\n\n```text\n[missing9998]\n```\n"}, ()),
+    ("a key that opens a link", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, beside [missing9999](https://example.invalid).\n"}, ()),
+    ("a key cited twice", {"docs/PROSE.md": "# Planted prose\n\nThe works [missing9999] and [missing9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here.\n"}, ("docs/PROSE.md: cited key [missing9999] not in the bibliography", "docs/PROSE.md: cited key [missing9999] not in the bibliography")),
+    ("a key with a capital", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [Smith2020].\n"}, ("docs/PROSE.md: [Smith2020] reads as a key and is outside the form, so no check resolves it",)),
+    ("a key with a word after its year", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [smith2020draft].\n"}, ("docs/PROSE.md: [smith2020draft] reads as a key and is outside the form, so no check resolves it",)),
+    ("a key with a hyphen in its name", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [van-dyke2020].\n"}, ("docs/PROSE.md: [van-dyke2020] reads as a key and is outside the form, so no check resolves it",)),
+    ("a key in capitals with a digit in its name", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [RFC2119-1997x].\n"}, ("docs/PROSE.md: [RFC2119-1997x] reads as a key and is outside the form, so no check resolves it",)),
+    ("a key of one capital and a year", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [A1999].\n"}, ("docs/PROSE.md: [A1999] reads as a key and is outside the form, so no check resolves it",)),
+    ("brackets that hold no year", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [smith] and [a note] and [1999].\n"}, ()),
+    ("a shaped key in a code span, and one that opens a link", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with `[Smith2020]` and [Smith2021](https://example.invalid).\n"}, ()),
+    ("a shaped key named twice", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [Smith2020] and again [Smith2020].\n"}, ("docs/PROSE.md: [Smith2020] reads as a key and is outside the form, so no check resolves it",)),
+    ("a shaped key in a record", {"docs/decisions/0001-planted.md": "# 0001. Planted\n\nStatus: Accepted\nDate: 2026-01-01\n\nSee [Smith2020].\n"}, ("docs/decisions/0001-planted.md: [Smith2020] reads as a key and is outside the form, so no check resolves it",)),
+    ("keys with a capital, a letter and a digit, and a hyphen after the year", {"docs/PROSE.md": "# Planted prose\n\nThe works [planted9999], [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019] and [abc1999d] are cited here, with [smith2020Draft], [smith2020a5] and [smith2020-b].\n"}, ("docs/PROSE.md: [smith2020Draft] reads as a key and is outside the form, so no check resolves it", "docs/PROSE.md: [smith2020a5] reads as a key and is outside the form, so no check resolves it", "docs/PROSE.md: [smith2020-b] reads as a key and is outside the form, so no check resolves it")),
+    ("a floor line that names nothing", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: \n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ()),
+    ("a last entry with no standing, at the end of a file that no line break closes", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn."}, ("docs/BIBLIOGRAPHY.md: [abc1999d] closes with no standing",)),
+    ("a claim on works of every standing, the floor at the third tier", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim on works of every standing, the floor at the second tier", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, second tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor grey, second tier",)),
+    ("a claim on works of every standing, the floor at the first tier", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, first tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ieee754-2019], standing grey, second tier, below the floor grey, first tier", "advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor grey, first tier")),
+    ("a claim on works of every standing, the floor at a preprint", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: preprint\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ieee754-2019], standing grey, second tier, below the floor preprint", "advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor preprint")),
+    ("a claim on works of every standing, the floor at reviewed", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ab12019], standing preprint, below the floor reviewed", "advised docs/claims/0001-planted-holds.md: Evidence cites [x-2019], standing grey, first tier, below the floor reviewed", "advised docs/claims/0001-planted-holds.md: Evidence cites [ieee754-2019], standing grey, second tier, below the floor reviewed", "advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor reviewed")),
+    ("a claim on works of every standing, no floor declared", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim on works of every standing, the floor off the list", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: gold\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [a1999], [ab12019], [x-2019], [ieee754-2019], [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("docs/BIBLIOGRAPHY.md: the evidence floor 'gold' is not one of reviewed, preprint, grey, first tier, grey, second tier, grey, third tier",)),
+    ("a claim on a retracted work", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [abc1999d].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [abc1999d], retracted since it was entered",)),
+    ("a claim on a retracted work, no floor declared", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [abc1999d].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [abc1999d], retracted since it was entered",)),
+    ("a claim on a retracted work it names among its threats", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [abc1999d].\n\n## Threats\n\nThe work [abc1999d] was withdrawn.\n"}, ()),
+    ("a claim below the floor that names the work among its threats", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [ab-2019].\n\n## Threats\n\nThe source [ab-2019] is grey.\n"}, ()),
+    ("a claim below the floor that names the work in a code span of its threats", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [ab-2019].\n\n## Threats\n\nThe source `[ab-2019]` is grey.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor reviewed",)),
+    ("a conjecture on a retracted work", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [abc1999d].\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim on a work the bibliography lacks, the floor at reviewed", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [missing9999].\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: cited key [missing9999] not in the bibliography",)),
+    ("a claim that cites one work below the floor twice", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nThe works say so [ab-2019] and again [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor reviewed",)),
+    ("a preprint checked ninety days ago", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {ninety}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ()),
+    ("a preprint checked ninety-one days ago", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: grey, third tier\n\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {ninety_one}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n"}, ("advised docs/BIBLIOGRAPHY.md: [ab12019] is a preprint last checked for a published version on {ninety_one}, past the 90-day horizon",)),
+    ("a floor line with an entry straight after it", {"docs/BIBLIOGRAPHY.md": "# Bibliography\n\nEvidence floor: reviewed\n- **planted9999**: Planted, P. 9999. A reviewed work. Source: reviewed.\n- **a1999**: A, A. 1999. A name of one letter. Source: reviewed.\n- **ab12019**: Ab, A. 2019. A digit in the name. Source: preprint, checked {today}.\n- **x-2019**: X. 2019. A standard of one letter. Source: grey, first tier.\n- **ieee754-2019**: IEEE. 2019. A standard,\n  its entry run onto a second line. Source: grey, second tier.\n- **ab-2019**: Ab. 2019. A standard. Source: grey, third tier.\n- **abc1999d**: Abc, D. 1999. A work withdrawn. Source: retracted, noticed 2026-01-01.\n", "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA reviewed work says so [ab-2019].\n\n## Threats\n\nNone known.\n"}, ("advised docs/claims/0001-planted-holds.md: Evidence cites [ab-2019], standing grey, third tier, below the floor reviewed",)),
+)
+
+
+def prove_source_points() -> int:
+    """Each point of the rules for the bibliography, a cited key and a source's standing, read without a run over a desk of the proof's own making, raises its findings and its advice and no other."""
+    day = datetime.now(UTC).date()
+    days = {"{today}": day.isoformat(), "{ninety}": (day - timedelta(days=90)).isoformat(), "{ninety_one}": (day - timedelta(days=91)).isoformat()}
+    failures = 0
+    for name, changes, due in SOURCE_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = Path(scratch)
+            for rel, text in (SOURCE_DESK | changes).items():
+                if text is not None:
+                    for mark, value in days.items():
+                        text = text.replace(mark, value)
+                    (desk / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (desk / rel).write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            advice: list[str] = []
+            check_bibliography(problems, desk)
+            check_citations(problems, desk)
+            check_key_form(problems, desk)
+            advise_standing(advice, desk)
+            advise_unchecked_preprints(advice, desk)
+        said = [*problems, *(f"advised {line}" for line in advice)]
+        wanted = tuple(functools.reduce(lambda words, pair: words.replace(*pair), days.items(), line) for line in due)
+        if not read_as(said, wanted):
+            failures += broken(f"of {name} the rules of the bibliography said {said or 'nothing'}, where {list(wanted) or 'nothing'} was due")
+    if datetime.now(UTC).date() != day:
+        # The day turned while the proof ran, so a preprint planted on the horizon's own day is a day off; the proof starts over.
+        return prove_source_points()
+    return failures
+
+
+# The points of the rules for an arrow, its manifest and the figures its claims quote, each read without a run over
+# a desk of the proof's own making: a questions file that asks two questions, one arrow with its manifest, and two
+# claims pinned to the arrow that quote one figure with one value. A point is the desk's files changed, and the
+# findings the rules are then due, each by the words it opens with.
+ARROW_DESK: dict[str, str] = {
+    "docs/QUESTIONS.md": "# Questions\n\nThe planted aim.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n",
+    "arrows/planted/README.md": "# Planted\n",
+    "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n",
+    "docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n",
+}
+ARROW_POINTS: tuple[tuple[str, dict[str, str | None], tuple[str, ...]], ...] = (
+    ("the desk as it stands", {}, ()),
+    ("an arrow with no manifest", {"arrows/bare/README.md": "# Bare\n"}, ("arrows/bare: no manifest at docs/arrows/bare.md",)),
+    ("a manifest for an arrow that is not there", {"docs/arrows/ghost.md": "# Arrow: ghost\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n"}, ("docs/arrows/ghost.md: manifest for an arrow that does not exist",)),
+    ("a file beside the arrows that is no arrow", {"arrows/NOTES.md": "# Notes\n"}, ()),
+    ("a file beside the manifests that is no manifest", {"docs/arrows/NOTES.txt": "Notes.\n"}, ()),
+    ("an arrow and no folder of manifests", {"docs/arrows/planted.md": None}, ("arrows/planted: no manifest at docs/arrows/planted.md",)),
+    ("a manifest and no folder of arrows", {"arrows/planted/README.md": None}, ("docs/arrows/planted.md: manifest for an arrow that does not exist",)),
+    ("a desk with no arrow and no manifest", {"arrows/planted/README.md": None, "docs/arrows/planted.md": None}, ()),
+    ("a manifest with no Style line", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: names no style",)),
+    ("a Style line that names a style the scan has no paths for", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Nowhere](../../../Nowhere/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: Style names 'Nowhere', which the stale-pin scan has no paths for",)),
+    ("a Style line indented as the second line of another item", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Kind**: planted,\n  - **Style**: [Keel](../../../Keel/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: names no style",)),
+    ("a Style line whose link has no words", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [](../../../Keel/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: names no style",)),
+    ("a Style line with spaces inside its brackets", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [ Keel ](../../../Keel/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a Style line that writes its style with no link", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: Keel.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: names no style",)),
+    ("two Style lines, the first of a style the scan has no paths for", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Nowhere](../../../Nowhere/).\n- **Style**: [Keel](../../../Keel/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: Style names 'Nowhere', which the stale-pin scan has no paths for",)),
+    ("a manifest of the server's style", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [ArchetypeCore](../../../ArchtypeCore/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a manifest of the client's style", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Helm](../../../Helm/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a manifest of the design seat's style", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Loft](../../../Loft/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a manifest with no Serves line", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: Serves names no question by number",)),
+    ("a Serves line that names no question by number", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: the planted aim, by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: Serves names no question by number",)),
+    ("a Serves line whose question the file does not ask", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 9, by a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: serves question 9, which docs/QUESTIONS.md does not ask",)),
+    ("a Serves line that names two questions, one the file does not ask", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 and question 9, by a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: serves question 9, which docs/QUESTIONS.md does not ask",)),
+    ("a Serves line that serves the second question", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 2, by a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a question named on the second line of the Serves item", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: the planted aim, by\n  answering question 1.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a question named on the second line of the Serves item, one the file does not ask", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: the planted aim, by\n  answering question 9.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/arrows/planted.md: serves question 9, which docs/QUESTIONS.md does not ask",)),
+    ("a question named on the second line of the item before Serves", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  built before question 9 was asked.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a question named by the item after Serves", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: as question 9 would have it, run the planted command.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a question named on the second line of the item after Serves", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: run the planted command,\n  as question 9 would have it.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a question named below the list, after a blank line", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n\n  An indented line that names question 9.\n"}, ()),
+    ("a desk with no questions file", {"docs/QUESTIONS.md": None}, ("docs/arrows/planted.md: serves question 1, which docs/QUESTIONS.md does not ask",)),
+    ("a current claim the manifest does not list", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md).\n- **Verified**: 0001 at 0123456789ab.\n"}, ("docs/arrows/planted.md: does not list 0002-planted-agrees.md, a current claim pinned to this arrow",)),
+    ("a superseded claim the manifest still lists and verifies", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Superseded by 0001\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: still lists 0002-planted-agrees.md, which is superseded", "docs/arrows/planted.md: verifies 0002, which is not a current claim pinned to this arrow")),
+    ("a superseded claim the manifest lets go", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Superseded by 0001\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md).\n- **Verified**: 0001 at 0123456789ab.\n"}, ()),
+    ("a stale claim the manifest lists and verifies", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Stale\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: verifies 0002, which is not a current claim pinned to this arrow",)),
+    ("a stale claim the manifest lists and does not verify", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Stale\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab.\n"}, ()),
+    ("a stale claim the manifest does not list", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Stale\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md).\n- **Verified**: 0001 at 0123456789ab.\n"}, ("docs/arrows/planted.md: does not list 0002-planted-agrees.md, a current claim pinned to this arrow",)),
+    ("a claim pinned to no arrow, which the manifest does not list", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim pinned to another arrow, which the manifest does not list", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/other at 0123456789ab.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a verification of a claim pinned to another arrow", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/other at 0123456789ab.\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0003 at 0123456789ab.\n"}, ("docs/arrows/planted.md: verifies 0003, which is not a current claim pinned to this arrow",)),
+    ("a verification of a claim that is not there", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0009 at 0123456789ab.\n"}, ("docs/arrows/planted.md: verifies 0009, which is not a current claim pinned to this arrow",)),
+    ("a verification on the second line of the Verified item, of a claim that is not there", {"docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab,\n  0009 at 0123456789ab.\n"}, ("docs/arrows/planted.md: verifies 0009, which is not a current claim pinned to this arrow",)),
+    ("a third claim pinned to the arrow, which the manifest does not list", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a third claim pinned to the arrow, which the manifest lists", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n  [0003, Planted third](../claims/0003-planted-third.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ()),
+    ("a claim whose pin is wrapped onto a second line, which the manifest does not list", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted\nat 0123456789ab.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a claim whose pin has its hash on a second line, which the manifest does not list", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at\n0123456789ab.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a claim whose arrow runs into the word at", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/plantedat 0123456789ab.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim whose pin runs into the word at", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at0123456789ab.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim pinned at six characters", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 012345.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim pinned at seven characters", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a claim pinned at forty characters", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef01234567.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a claim pinned at forty-one characters", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef012345670.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim whose pin runs into a word", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456xyz.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim pinned in capitals", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789AB.\n\n## Threats\n\nNone known.\n"}, ()),
+    ("an arrow with a digit and a hyphen in its name, whose claim its manifest does not list", {"arrows/planted-2/README.md": "# Planted\n", "docs/arrows/planted-2.md": "# Arrow: planted-2\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n", "docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted-2 at 0123456789ab.\n\n## Threats\n\nNone known.\n"}, ("docs/arrows/planted-2.md: does not list 0003-planted-third.md, a current claim pinned to this arrow",)),
+    ("a desk with no claims", {"docs/claims/0001-planted-holds.md": None, "docs/claims/0002-planted-agrees.md": None}, ("docs/arrows/planted.md: verifies 0001, which is not a current claim pinned to this arrow", "docs/arrows/planted.md: verifies 0002, which is not a current claim pinned to this arrow")),
+    ("two claims that quote one figure at one pin with two values", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("two values that open with one character", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.100\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 5.100, but 0001-planted-holds.md quotes 5.000",)),
+    ("one figure at two pins with two values", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at fedcba987654.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n"}, ()),
+    ("two figures of two names at one pin", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure spread: 6.000\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a claim with two pins, its figure held at each", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab, and again at arrows/planted at fedcba987654.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at fedcba987654.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n  [0003, Planted third](../claims/0003-planted-third.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/claims/0003-planted-third.md: figure drift at pin fedcba987654 is 6.000, but 0002-planted-agrees.md quotes 5.000",)),
+    ("three claims, the third against the first", {"docs/claims/0003-planted-third.md": "# 0003. Planted third\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n  [0003, Planted third](../claims/0003-planted-third.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n"}, ("docs/claims/0003-planted-third.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("a claim that quotes one figure twice with two values", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\nfigure drift: 5.500\n\n## Threats\n\nNone known.\n"}, ("docs/claims/0001-planted-holds.md: figure drift at pin 0123456789ab is 5.500, but 0001-planted-holds.md quotes 5.000",)),
+    ("a pin of forty characters, named by its first twelve", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef01234567.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef01234567.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("figures named with a digit, an underscore and a hyphen", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift2: 5\n\nfigure drift_a: 5\n\nfigure drift-a: 5\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift2: 6\n\nfigure drift_a: 6\n\nfigure drift-a: 6\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ("docs/claims/0002-planted-agrees.md: figure drift2 at pin 0123456789ab is 6, but 0001-planted-holds.md quotes 5", "docs/claims/0002-planted-agrees.md: figure drift_a at pin 0123456789ab is 6, but 0001-planted-holds.md quotes 5", "docs/claims/0002-planted-agrees.md: figure drift-a at pin 0123456789ab is 6, but 0001-planted-holds.md quotes 5")),
+    ("a figure with a capital in its name", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure Drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure Drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure with no name", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure : 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure : 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure named inside a line", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nThe run calls this figure drift: 6.000\n\n## Threats\n\nNone known.\n"}, ()),
+    ("a figure with no value", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: \n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n"}, ()),
+    ("one value with spaces after it", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000  \n\n## Threats\n\nNone known.\n"}, ()),
+    ("two values, each with a line of text straight after it", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\nThe line after it.\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 6.000\nThe line after it.\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("a figure on the last line of a file that no line break closes", {"docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\nfigure drift: 6.000"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("a figure beside a pin that names no arrow", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/ at 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/ at 0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside an arrow that runs into the word at", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/plantedat 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/plantedat 0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside a pin that runs into the word at", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside a pin of six characters", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 012345.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 012345.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside a pin of seven characters", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456 is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+    ("a figure beside a pin of forty-one characters", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef012345670.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456789abcdef0123456789abcdef012345670.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside a pin that runs into a word", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456xyz.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at 0123456xyz.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ()),
+    ("a figure beside a pin wrapped onto a second line", {"docs/claims/0001-planted-holds.md": "# 0001. Planted holds\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted\nat 0123456789ab.\n\nfigure drift: 5.000\n\n## Threats\n\nNone known.\n", "docs/claims/0002-planted-agrees.md": "# 0002. Planted agrees\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA run at arrows/planted at\n0123456789ab.\n\nfigure drift: 6.000\n\n## Threats\n\nNone known.\n", "docs/arrows/planted.md": "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n"}, ("docs/claims/0002-planted-agrees.md: figure drift at pin 0123456789ab is 6.000, but 0001-planted-holds.md quotes 5.000",)),
+)
+# What a manifest alone makes the stale-pin scan watch in its arrow and what its Verified items verify, each a
+# manifest of the proof's own making, the paths its style's row holds and the latest pin per claim number.
+MANIFEST_READS: tuple[tuple[str, str | None, tuple[str, ...], dict[str, str]], ...] = (
+    ("a manifest of the package's style", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a manifest of the server's style", "# Arrow: planted\n\n- **Style**: [ArchetypeCore](../../../ArchtypeCore/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("app", "db", "engines", "main.py", "tests", "requirements.txt", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a manifest of the client's style", "# Arrow: planted\n\n- **Style**: [Helm](../../../Helm/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("src", "tests", "index.html", "package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a manifest of the design seat's style", "# Arrow: planted\n\n- **Style**: [Loft](../../../Loft/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("src", "tests", "design", "brief.toml", "measures.toml", "tools.toml", "scripts/design_harness.py", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a manifest with no Style line", "# Arrow: planted\n\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", (), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a manifest whose style the scan has no paths for", "# Arrow: planted\n\n- **Style**: [Nowhere](../../../Nowhere/).\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", (), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("an arrow with no manifest", None, (), {}),
+    ("a manifest with no Verified item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a claim verified twice in one item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0001 at fedcba987654.\n", ("src", "tests", "pyproject.toml"), {"0001": "fedcba987654"}),
+    ("a claim verified in two items", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab.\n- **Verified**: 0001 at fedcba987654.\n", ("src", "tests", "pyproject.toml"), {"0001": "fedcba987654"}),
+    ("a verification on the second line of the item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab,\n  0002 at fedcba987654.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "fedcba987654"}),
+    ("a verification whose hash stands on the item's second line", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at\n  fedcba987654.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "fedcba987654"}),
+    ("a line after the item that is no part of it", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab.\n0002 at fedcba987654 is written at the margin.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab"}),
+    ("an item after the Verified item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab.\n- **Tried**: 0002 at fedcba987654,\n  and 0003 at fedcba987654.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab"}),
+    ("the second line of the item before the Verified item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n  A run of 0002 at fedcba987654 was tried.\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("an indented line after a blank line below the item", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n\n  A run of 0003 at fedcba987654 was tried.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+    ("a Verified item without its colon", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified** 0001 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a number of five digits", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 10001 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a number of three digits", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 001 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a pin of six characters", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 012345.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a pin of seven characters", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456"}),
+    ("a pin of forty characters", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789abcdef0123456789abcdef01234567.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789abcdef0123456789abcdef01234567"}),
+    ("a pin of forty-one characters", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789abcdef0123456789abcdef012345670.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a pin that runs into a word", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456xyz.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a number that runs into the word at", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("a pin that runs into the word at", "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at0123456789ab.\n", ("src", "tests", "pyproject.toml"), {}),
+    ("an indented line above the title", "  A run of 0003 at fedcba987654 stands above the title.\n# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/), the planted package,\n  whole and governed by its style.\n- **Serves**: question 1 of [the questions](../QUESTIONS.md), by\n  a planted run.\n- **Reproduce**: from `arrows/planted`, run the planted command,\n  which prints the planted figures.\n- **Claims resting on it**:\n  [0001, Planted holds](../claims/0001-planted-holds.md) and\n  [0002, Planted agrees](../claims/0002-planted-agrees.md).\n- **Verified**: 0001 at 0123456789ab, 0002 at 0123456789ab.\n", ("src", "tests", "pyproject.toml"), {"0001": "0123456789ab", "0002": "0123456789ab"}),
+)
+# A desk whose claims and pass records write the word Recorded in every place it can stand, and the lines the audit
+# then holds: the first Recorded line of a claim and each one in a pass record's Boundary, a line with something
+# after the word, and no other.
+RECORDED_DESK: dict[str, str] = {
+    "docs/claims/0001-planted-recorded.md": "# 0001. Planted recorded\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `docs/held.json`.\n\nRecorded: a second line the audit does not hold.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0002-planted-plain.md": "# 0002. Planted plain\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run, of which nothing was Recorded: the word stands inside a line.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0003-planted-empty.md": "# 0003. Planted empty\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: \n\n## Threats\n\nNone known.\n",
+    "docs/claims/NOTES.txt": "Recorded: a file that is no record.\n",
+    "docs/reviews/2026-01-01-planted-pass.md": "# Planted pass\n\nRecorded: a line above the Boundary.\n\n## Boundary\n\nRecorded: the first search, preserved as `docs/first.json`.\n\nA line between them.\n\nRecorded: the second search, nothing preserved.\n\n## Found\n\nRecorded: a line below the Boundary.\n",
+    "docs/reviews/2026-01-02-planted-bare.md": "# Planted bare\n\nRecorded: a pass record with no Boundary.\n",
+}
+RECORDED_HELD: tuple[tuple[str, str], ...] = (
+    ("docs/claims/0001-planted-recorded.md", "one paid run, preserved as `docs/held.json`."),
+    ("docs/reviews/2026-01-01-planted-pass.md", "the first search, preserved as `docs/first.json`."),
+    ("docs/reviews/2026-01-01-planted-pass.md", "the second search, nothing preserved."),
+)
+
+
+def desk_of(scratch: str, files: Mapping[str, str | None]) -> Path:
+    """A desk of a proof's own making, the folder given with each file written into it that is not left out, in the same bytes on every machine."""
+    desk = Path(scratch)
+    for rel, text in files.items():
+        if text is not None:
+            (desk / rel).parent.mkdir(parents=True, exist_ok=True)
+            (desk / rel).write_text(text, encoding="utf-8", newline="\n")
+    return desk
+
+
+def prove_arrow_points() -> int:
+    """Each point of the rules for an arrow, its manifest and the figures its claims quote, read without a run over a desk of the proof's own making, raises its findings and no other."""
+    failures = 0
+    for name, changes, due in ARROW_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = desk_of(scratch, ARROW_DESK | changes)
+            problems: list[str] = []
+            check_arrows(problems, desk)
+            check_figures(problems, desk)
+        if not read_as(problems, due):
+            failures += broken(f"of {name} the rules for an arrow said {problems or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+def prove_manifest_reads() -> int:
+    """A manifest alone, of the proof's own making, makes the scan watch the paths of its style's row and no other, and verifies each claim at the latest pin its Verified items give, an item read through the lines it is wrapped onto; an arrow with no manifest is watched nowhere and verifies nothing."""
+    failures = 0
+    for name, text, watched, verified in MANIFEST_READS:
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = desk_of(scratch, {"docs/arrows/planted.md": text})
+            read = (evidence_paths(desk, "planted"), verifications(desk, "planted"))
+        if read != (watched, verified):
+            failures += broken(f"of {name} the scan was read to watch {read[0] or 'nothing'} and the manifest to verify {read[1] or 'nothing'}, where {watched or 'nothing'} and {verified or 'nothing'} were due")
+    return failures
+
+
+def prove_recorded_lines() -> int:
+    """Of a desk whose claims and pass records write the word Recorded in every place it can stand, the audit holds the first Recorded line of each claim and each one in a pass record's Boundary, and no other."""
+    with tempfile.TemporaryDirectory() as scratch:
+        held = recorded_lines(desk_of(scratch, RECORDED_DESK))
+    if tuple(held) != RECORDED_HELD:
+        return broken(f"the Recorded lines of a desk were read as {held}, where {list(RECORDED_HELD)} was due")
+    return 0
+
+
+# The points of the rule for a recorded observation, each read without a run over a desk of the proof's own making
+# that is a repository of its own: an ignore file and the artifacts added to the index, one of them added though
+# the ignore file covers its folder, and beside them on the disk, written after the add, an artifact never added,
+# one the ignore file withholds, and the records whose Recorded lines the not-run list reads. A point is the words
+# of a Recorded line and the findings due of it.
+HELD_DESK: dict[str, str] = {
+    ".gitignore": "kept-out/\ndocs/withheld.json\ndocs/forced/\nhttp-cache/\n-kept/\n@scope/\n*.secret\n",
+    "docs/held.json": "{}\n",
+    "docs/runs/one.json": "{}\n",
+    "-open/run.json": "{}\n",
+    "docs/forced/run.json": "{}\n",
+}
+HELD_LOOSE: dict[str, str] = {
+    "docs/loose.json": "{}\n",
+    "docs/withheld.json": "{}\n",
+    "docs/claims/0001-planted-withheld-here.md": "# 0001. Planted withheld here\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `docs/withheld.json`.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0002-planted-withheld-away.md": "# 0002. Planted withheld away\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `kept-out/run.json` and `kept-out/`.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0003-planted-held.md": "# 0003. Planted held\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `docs/held.json`.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0004-planted-lacking.md": "# 0004. Planted lacking\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `docs/ghost.json` and `docs/loose.json`.\n\n## Threats\n\nNone known.\n",
+    "docs/claims/0005-planted-forced.md": "# 0005. Planted forced\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nRecorded: one paid run, preserved as `docs/forced/` and `docs/forced/run.json`.\n\n## Threats\n\nNone known.\n",
+    "docs/reviews/2026-01-01-planted-pass.md": "# Planted pass\n\n## Boundary\n\nRecorded: the first search, preserved as `kept-out/search.json`.\n\n## Found\n\nNothing.\n",
+}
+RECORDED_POINTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("an artifact the tree holds", "one paid run, preserved as `docs/held.json`.", ()),
+    ("a folder the tree holds, named with its slash", "one paid run, preserved as `docs/runs/`.", ()),
+    ("a folder the tree holds, named without its slash", "one paid run, preserved as `docs/runs`.", ()),
+    ("an artifact that lies on the disk and was never added", "one paid run, preserved as `docs/loose.json`.", ("the claim: recorded evidence names `docs/loose.json`, which the tree does not hold",)),
+    ("an artifact that is nowhere", "one paid run, preserved as `docs/ghost.json`.", ("the claim: recorded evidence names `docs/ghost.json`, which the tree does not hold",)),
+    ("an artifact the ignore file withholds, which lies on the disk", "one paid run, preserved as `docs/withheld.json`.", ()),
+    ("an artifact in a folder the ignore file withholds, which is nowhere", "one paid run, preserved as `kept-out/run.json`.", ()),
+    ("a folder the ignore file withholds, named with its slash", "one paid run, preserved as `kept-out/`.", ()),
+    ("a line that names nothing", "one paid run.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a line that says nothing was preserved", "one paid run, nothing preserved.", ()),
+    ("a line whose only span is words", "one paid run, preserved as `plain words`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a line whose only span is a path in no folder the tree knows", "one paid run, preserved as `elsewhere/run.json`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a line whose only span holds a star", "one paid run, preserved as `docs/runs/*.json`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a line whose path stands inside doubled backticks", "one paid run, preserved as `` `docs/ghost.json` ``.", ("the claim: recorded evidence names nothing preserved",)),
+    ("two artifacts, one the tree holds and one it lacks", "one paid run, preserved as `docs/held.json` and `docs/ghost.json`.", ("the claim: recorded evidence names `docs/ghost.json`, which the tree does not hold",)),
+    ("an artifact named from the root with a dot and a slash", "one paid run, preserved as `./docs/held.json`.", ()),
+    ("an artifact named from the root with a slash", "one paid run, preserved as `/docs/held.json`.", ()),
+    ("an artifact the tree lacks, named from the root with a dot and a slash", "one paid run, preserved as `./docs/ghost.json`.", ("the claim: recorded evidence names `./docs/ghost.json`, which the tree does not hold",)),
+    ("an artifact the tree holds in a folder whose name opens with a hyphen", "one paid run, preserved as `/-open/run.json`.", ()),
+    ("an artifact in a withheld folder whose name opens with a hyphen", "one paid run, preserved as `/-kept/run.json`.", ()),
+    ("an artifact added all the same in a folder the ignore file covers", "one paid run, preserved as `docs/forced/run.json`.", ()),
+    ("a folder the ignore file covers, an artifact in it added all the same", "one paid run, preserved as `docs/forced/`.", ()),
+    ("a span that opens as an address does", "one paid run, preserved as `http-cache/run.json`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that opens with a hyphen", "one paid run, preserved as `-kept/run.json`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that opens with an at sign", "one paid run, preserved as `@scope/run.json`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that holds a path and more words", "one paid run, preserved as `docs/held.json and more`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that holds an address inside a path", "one paid run, preserved as `docs/a://b`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that is a folder's bare name", "one paid run, preserved as `docs`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("a span that is a bare name the ignore file covers", "one paid run, preserved as `run.secret`.", ("the claim: recorded evidence names nothing preserved",)),
+    ("the opening of a held file's name", "one paid run, preserved as `docs/held`.", ("the claim: recorded evidence names `docs/held`, which the tree does not hold",)),
+    ("a pattern with a question mark that an artifact meets", "one paid run, preserved as `docs/runs/on?.json`.", ()),
+    ("a pattern with a question mark that no artifact meets", "one paid run, preserved as `docs/runs/tw?.json`.", ("the claim: recorded evidence names `docs/runs/tw?.json`, which the tree does not hold",)),
+    ("a pattern with a bracket that an artifact meets", "one paid run, preserved as `docs/runs/[o]ne.json`.", ()),
+    ("a line that says nothing was preserved and names an artifact the tree lacks", "one paid run, nothing preserved, though `docs/ghost.json` was meant.", ("the claim: recorded evidence names `docs/ghost.json`, which the tree does not hold",)),
+)
+WITHHELD_DUE: tuple[str, ...] = (
+    "check_recorded did not run on `docs/withheld.json` for docs/claims/0001-planted-withheld-here.md: the ignore file keeps it outside the tree, which no checkout can vouch for; present on this machine",
+    "check_recorded did not run on `kept-out/run.json` for docs/claims/0002-planted-withheld-away.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "check_recorded did not run on `kept-out/` for docs/claims/0002-planted-withheld-away.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "check_recorded did not run on `kept-out/search.json` for docs/reviews/2026-01-01-planted-pass.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+)
+# The pin proof's repository holds one project: a copy of this audit, an arrow of the package's style, an arrow
+# whose manifest names no style the scan knows, and artifacts added, never added and withheld by the ignore file.
+# Its four commits bring the tree, move the first arrow's code, add its suite, and change its guide alone, so a
+# claim pinned at each stands two moves, one move and no move behind. The claims are written after the commits,
+# each as its name, its status and its evidence, and name a commit by a mark the proof sets once the commits are
+# made: the commits in their order, the first by its whole hash, and the bytes of a file, which are no commit.
+PINNED_COMMITS: tuple[dict[str, str], ...] = (
+    {".gitignore": "kept-out/\ndocs/withheld.json\n", "arrows/planted/src/run.py": "A = 1\n", "arrows/planted/README.md": "# Planted\n", "arrows/plain/src/run.py": "A = 1\n", "docs/held.json": "{}\n", "docs/runs/one.json": "{}\n"},
+    {"arrows/planted/src/run.py": "A = 2\n", "arrows/plain/src/run.py": "A = 2\n"},
+    {"arrows/planted/tests/test_run.py": "B = 1\n"},
+    {"arrows/planted/README.md": "# Planted, said anew\n"},
+)
+PINNED_CLAIMS: tuple[tuple[str, str, str], ...] = (
+    ("0001-two-moves-behind", "Supported", "run at arrows/planted at {c1}."),
+    ("0002-one-move-behind", "Supported", "run at arrows/planted at {c2}."),
+    ("0003-behind-the-guide-alone", "Supported", "run at arrows/planted at {c3}."),
+    ("0004-at-the-head", "Supported", "run at arrows/planted at {c4}."),
+    ("0005-stale", "Stale", "run at arrows/planted at {c1}."),
+    ("0006-superseded", "Superseded by 0001", "run at arrows/planted at {c1}."),
+    ("0007-recorded", "Supported", "Recorded: one paid run, preserved as `docs/held.json`.\n\nrun at arrows/planted at {c1}."),
+    ("0008-verified-since", "Supported", "run at arrows/planted at {c1}."),
+    ("0009-verified-a-move-ago", "Supported", "run at arrows/planted at {c1}."),
+    ("0010-verified-at-its-pin", "Supported", "run at arrows/planted at {c1}."),
+    ("0011-verified-before-its-pin", "Supported", "run at arrows/planted at {c2}."),
+    ("0012-verified-nowhere", "Supported", "run at arrows/planted at {c1}."),
+    ("0013-pinned-nowhere", "Supported", "run at arrows/planted at fedcba987654."),
+    ("0014-stale-and-pinned-nowhere", "Stale", "run at arrows/planted at fedcba987655."),
+    ("0015-pinned-at-a-file", "Supported", "run at arrows/planted at {file}."),
+    ("0016-wrapped", "Supported", "run at arrows/planted\nat {c1}."),
+    ("0017-by-its-whole-hash", "Supported", "run at arrows/planted at {whole}."),
+    ("0018-two-pins", "Supported", "run at arrows/planted at {c3}, after a run at arrows/planted at {c2}."),
+    ("0019-no-style", "Supported", "run at arrows/plain at {c1}."),
+    ("0020-no-manifest", "Supported", "run at arrows/bare at {c1}."),
+    ("0021-recorded-and-pinned-nowhere", "Supported", "Recorded: one paid run, nothing preserved.\n\nrun at arrows/planted at fedcba987656."),
+    ("0022-untracked", "Supported", "Recorded: one paid run, preserved as `docs/loose.json`."),
+    ("0023-withheld-here", "Supported", "Recorded: one paid run, preserved as `docs/withheld.json`."),
+    ("0024-withheld-away", "Supported", "Recorded: one paid run, preserved as `kept-out/run.json`."),
+    ("0025-names-nothing", "Supported", "Recorded: one paid run."),
+    ("0026-a-folder", "Supported", "Recorded: one paid run, preserved as `docs/runs/`."),
+    ("0027-by-a-pattern", "Supported", "Recorded: one paid run, preserved as `docs/runs/on?.json`."),
+    ("0028-by-a-pattern-nothing-meets", "Supported", "Recorded: one paid run, preserved as `docs/runs/tw?.json`."),
+    ("0029-one-of-two", "Supported", "Recorded: one paid run, preserved as `docs/held.json` and `docs/ghost.json`."),
+    ("0030-the-opening-of-a-name", "Supported", "Recorded: one paid run, preserved as `docs/held`."),
+)
+PINNED_MANIFEST = "# Arrow: planted\n\n- **Style**: [Keel](../../../Keel/).\n- **Serves**: question 1, by a planted run.\n- **Claims resting on it**:\n{listed}- **Verified**: 0008 at {c3}, 0009 at {c2}, 0010 at {c1},\n  0011 at {c1}, 0012 at 0123456789ab.\n"
+PINNED_LOOSE: dict[str, str] = {
+    "docs/loose.json": "{}\n",
+    "docs/withheld.json": "{}\n",
+    "docs/arrows/plain.md": "# Arrow: plain\n\n- **Style**: [Nowhere](../../../Nowhere/).\n- **Serves**: question 1, by a planted run.\n- **Claims resting on it**:\n  0019-no-style.md\n",
+    "docs/reviews/2026-01-01-planted-pass.md": "# Planted pass\n\n## Boundary\n\nRecorded: the first search, preserved as `kept-out/search.json`.\n\n## Found\n\nNothing.\n",
+    "docs/decisions/0001-planted-withheld-link.md": "# 0001. Planted withheld link\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nSee [the run](../../kept-out/run.json), kept outside the tree.\n",
+}
+# The words by which a line of the copy's run is one this proof reads, and each line due, by the words it opens with
+# where it stands, a finding at the margin and an advice or a check not run two spaces in, under its heading.
+PINNED_WORDS = ("is not a commit in this history", "evidence paths moved past", "older than the claim's pin", "recorded evidence names", "check_recorded did not run", "check_record_links did not run")
+PINNED_DUE: tuple[str, ...] = (
+    "  check_record_links did not run on `../../kept-out/run.json` for docs/decisions/0001-planted-withheld-link.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "  check_recorded did not run on `docs/withheld.json` for docs/claims/0023-withheld-here.md: the ignore file keeps it outside the tree, which no checkout can vouch for; present on this machine",
+    "  check_recorded did not run on `kept-out/run.json` for docs/claims/0024-withheld-away.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "  check_recorded did not run on `kept-out/search.json` for docs/reviews/2026-01-01-planted-pass.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "  docs/claims/0001-two-moves-behind.md: arrows/planted evidence paths moved past pin {c1} (2 commit(s))",
+    "  docs/claims/0002-one-move-behind.md: arrows/planted evidence paths moved past pin {c2} (1 commit(s))",
+    "  docs/claims/0009-verified-a-move-ago.md: arrows/planted evidence paths moved past verification {c2} (1 commit(s))",
+    "  docs/claims/0010-verified-at-its-pin.md: arrows/planted evidence paths moved past verification {c1} (2 commit(s))",
+    "  docs/claims/0011-verified-before-its-pin.md: arrows/planted evidence paths moved past pin {c2} (1 commit(s))",
+    "  docs/claims/0012-verified-nowhere.md: arrows/planted evidence paths moved past pin {c1} (2 commit(s))",
+    "  docs/claims/0016-wrapped.md: arrows/planted evidence paths moved past pin {c1} (2 commit(s))",
+    "  docs/claims/0017-by-its-whole-hash.md: arrows/planted evidence paths moved past pin {c1} (2 commit(s))",
+    "  docs/claims/0018-two-pins.md: arrows/planted evidence paths moved past pin {c2} (1 commit(s))",
+    "docs/arrows/planted.md: verifies 0011 at {c1}, which is older than the claim's pin {c2}",
+    "docs/arrows/planted.md: verifies 0012 at 0123456789ab, which is not a commit in this history",
+    "docs/claims/0013-pinned-nowhere.md: pin fedcba987654 is not a commit in this history",
+    "docs/claims/0014-stale-and-pinned-nowhere.md: pin fedcba987655 is not a commit in this history",
+    "docs/claims/0015-pinned-at-a-file.md: pin {file} is not a commit in this history",
+    "docs/claims/0021-recorded-and-pinned-nowhere.md: pin fedcba987656 is not a commit in this history",
+    "docs/claims/0022-untracked.md: recorded evidence names `docs/loose.json`, which the tree does not hold",
+    "docs/claims/0025-names-nothing.md: recorded evidence names nothing preserved",
+    "docs/claims/0028-by-a-pattern-nothing-meets.md: recorded evidence names `docs/runs/tw?.json`, which the tree does not hold",
+    "docs/claims/0029-one-of-two.md: recorded evidence names `docs/ghost.json`, which the tree does not hold",
+    "docs/claims/0030-the-opening-of-a-name.md: recorded evidence names `docs/held`, which the tree does not hold",
+)
+
+
+@contextmanager
+def no_other_repository() -> Generator[None]:
+    """For the length of the block git's environment holds no variable that names another repository, so a tree of a proof's own making that a check asks in this process answers for itself; every variable comes back."""
+    held = {name: os.environ.pop(name) for name in [name for name in os.environ if name.startswith("GIT_")]}
+    try:
+        yield
+    finally:
+        os.environ.update(held)
+
+
+def prove_recorded_points() -> int:
+    """Each point of the rule for a recorded observation, read without a run over a desk of the proof's own making that is a repository of its own, raises its findings and no other, and the not-run list names each artifact the desk's ignore file withholds, present or absent, and no artifact the desk holds or lacks, a folder the ignore file covers among those it holds once an artifact in it was added; before the desk is a repository it holds nothing and withholds nothing."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch, no_other_repository():
+        desk = desk_of(scratch, HELD_DESK)
+        bare: list[str] = []
+        check_recorded(bare, "the claim", "one paid run, preserved as `docs/held.json` and `kept-out/run.json`.", desk)
+        if not read_as(bare, ("the claim: recorded evidence names `docs/held.json`, which the tree does not hold",)):
+            failures += broken(f"of a desk that is no repository the rule for a recorded observation said {bare or 'nothing'}, where one artifact that no tree holds and none withheld was due")
+        fixture_git(desk, "init", "-q")
+        fixture_git(desk, "add", "-A")
+        fixture_git(desk, "add", "-f", "docs/forced/run.json")
+        desk_of(scratch, HELD_LOOSE)
+        for name, recorded, due in RECORDED_POINTS:
+            problems: list[str] = []
+            check_recorded(problems, "the claim", recorded, desk)
+            if not read_as(problems, due):
+                failures += broken(f"of {name} the rule for a recorded observation said {problems or 'nothing'}, where {list(due) or 'nothing'} was due")
+        withheld = withheld_artifacts(desk)
+    if tuple(withheld) != WITHHELD_DUE:
+        failures += broken(f"of a desk's recorded artifacts the not-run list named {withheld or 'none'}, where {list(WITHHELD_DUE)} was due")
+    return failures
+
+
+def prove_linked_artifact() -> int:
+    """A recorded artifact reached through a symbolic link the ignore file covers is withheld, judged by the link git answers for, named as a check not run and never as a finding, on a desk of the proof's own making that is a repository of its own."""
+    recorded = "one paid run, preserved as `docs/linked/run.json`."
+    with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as elsewhere, no_other_repository():
+        desk = desk_of(scratch, {".gitignore": "docs/linked\n", "docs/held.json": "{}\n", "docs/claims/0001-planted-linked.md": ADVISORY_BODY.format(num="0001", status="Supported", evidence=f"Recorded: {recorded}")})
+        desk_of(elsewhere, {"run.json": "{}\n"})
+        try:
+            (desk / "docs/linked").symlink_to(elsewhere, target_is_directory=True)
+        except OSError:
+            print("linked artifact proof skipped: this machine cannot create a symbolic link")
+            return 0
+        fixture_git(desk, "init", "-q")
+        fixture_git(desk, "add", "-A")
+        problems: list[str] = []
+        check_recorded(problems, "the claim", recorded, desk)
+        withheld = withheld_artifacts(desk)
+    due = "check_recorded did not run on `docs/linked/run.json` for docs/claims/0001-planted-linked.md: the ignore file keeps it outside the tree, which no checkout can vouch for; present on this machine"
+    if problems or withheld != [due]:
+        return broken(f"of an artifact reached through a withheld link the rule said {problems or 'nothing'} and the not-run list {withheld or 'nothing'}, where no finding and {due!r} were due")
+    return 0
+
+
+def fixture_said(root: Path, *args: str) -> str:
+    """What git answers to one question in a tree of a proof's own making; a refusal stops the proof in git's own words."""
+    done = subprocess.run(["git", *args], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    if done.returncode != 0:
+        raise NotPlanted(f"git {' '.join(args)} exited {done.returncode}: {' '.join(done.stderr.split()) or 'git said nothing'}")
+    return done.stdout.strip()
+
+
+def with_marks(text: str, marks: dict[str, str]) -> str:
+    """A text with each mark in it replaced by what the mark stands for."""
+    for mark, value in marks.items():
+        text = text.replace(mark, value)
+    return text
+
+
+def pinned_records() -> dict[str, str]:
+    """The records the pin proof writes over its history: each claim, the manifest that lists every claim not superseded and verifies five, and the files that stand on the disk in no commit."""
+    claims = {f"docs/claims/{name}.md": ADVISORY_BODY.format(num=name[:4], status=status, evidence=evidence) for name, status, evidence in PINNED_CLAIMS}
+    listed = "".join(f"  {name}.md\n" for name, status, _ in PINNED_CLAIMS if not status.startswith("Superseded"))
+    return claims | {"docs/arrows/planted.md": PINNED_MANIFEST.replace("{listed}", listed)} | PINNED_LOOSE
+
+
+def pinned_said() -> tuple[list[str], dict[str, str]]:
+    """What a copy of this audit says of pins, moved evidence and recorded artifacts in a repository of the proof's own making, and the commit each mark stands for."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        marks: dict[str, str] = {}
+        for number, files in enumerate(PINNED_COMMITS, 1):
+            desk_of(scratch, files)
+            fixture_git(root, "add", "-A")
+            fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+            marks[f"{{c{number}}}"] = fixture_said(root, "rev-parse", "HEAD")[:12]
+        marks["{whole}"] = fixture_said(root, "rev-parse", f"HEAD~{len(PINNED_COMMITS) - 1}")
+        marks["{file}"] = fixture_said(root, "rev-parse", "HEAD:docs/held.json")[:12]
+        desk_of(scratch, {rel: with_marks(text, marks) for rel, text in pinned_records().items()})
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return [line for line in done.stdout.splitlines() if any(words in line for words in PINNED_WORDS)], marks
+
+
+def prove_pinned_history() -> int:
+    """In a repository of the proof's own making, whose four commits move an arrow's code, then its suite, then its guide alone, a copy of this audit names each current claim whose evidence moved past its pin or its latest verification, with the commits it moved by, and no claim that rests, that was recorded, that stands behind the guide's move alone or whose arrow names no style the scan knows; it names a pin and a verification that is no commit of the history and a verification older than its pin; and of recorded artifacts it names the one the tree lacks as a finding and the one the ignore file withholds as a check not run, as it names a record's link whose target that file withholds."""
+    said, marks = pinned_said()
+    failures = 0
+    for line in PINNED_DUE:
+        due = with_marks(line, marks)
+        match = next((one for one in said if one.startswith(due)), None)
+        if match is None:
+            failures += broken(f"of the planted history the audit did not say {due!r}")
+        else:
+            said.remove(match)
+    return failures + sum(broken(f"of the planted history the audit said {line!r}, which nothing planted is due") for line in said)
+
+
+# The points of the rules for a screening log, each read without a run over a desk of the proof's own making whose
+# screening folder holds the one log beside a file that is no log: the table's header, its rows, and what the
+# rules are then due to say after the log's name.
+SCREENING_POINT = "docs/screening/2026-01-01-planted-point.md"
+SCREENING_POINTS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
+    ("the log as it stands", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n", ()),
+    ("a log whose table opens with another header", "| Planted | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n", ("a screening log opens its table with | Stage | Id | Work | Decision | Reason |",)),
+    ("a log with its header and no row", "| Stage | Id | Work | Decision | Reason |", "", ()),
+    ("an exclusion with no reason", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| abstract | 10.2/planted | Planted 9998 | excluded |  |\n", ("excludes a record without a reason",)),
+    ("an exclusion whose reason is spaces", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| abstract | 10.2/planted | Planted 9998 | excluded |    |\n", ("excludes a record without a reason",)),
+    ("an exclusion with its reason", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| abstract | 10.2/planted | Planted 9998 | excluded | off topic |\n", ()),
+    ("an exclusion at the full-text stage with no reason", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| full | 10.1/planted | Planted 9999 | excluded |  |\n", ("excludes a record without a reason",)),
+    ("an inclusion with no reason at either stage", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| full | 10.1/planted | Planted 9999 | included |  |\n", ()),
+    ("a record left unsure at the full-text stage", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| full | 10.1/planted | Planted 9999 | unsure |  |\n", ("leaves a record unsure at the full-text stage",)),
+    ("a record left unsure at the abstract stage", "| Stage | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| abstract | 10.2/planted | Planted 9998 | unsure |  |\n", ()),
+    ("a log misheaded, with an exclusion unreasoned and a record unsure at full text", "| Planted | Id | Work | Decision | Reason |", "| abstract | 10.1/planted | Planted 9999 | included |  |\n| abstract | 10.2/planted | Planted 9998 | excluded |  |\n| full | 10.1/planted | Planted 9999 | unsure |  |\n", ("a screening log opens its table with | Stage | Id | Work | Decision | Reason |", "excludes a record without a reason", "leaves a record unsure at the full-text stage")),
+)
+
+
+def prove_screening_points() -> int:
+    """Each point of the rules for a screening log, read without a run over a desk of the proof's own making, raises its findings and no other, a file beside the logs that is no log is not read, and a desk with no screening folder is held to nothing."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        desk = Path(scratch)
+        bare: list[str] = []
+        check_screening_logs(bare, desk)
+        if bare:
+            failures += broken(f"a desk with no screening folder was held to a log's rules: {bare[:2]}")
+        desk_of(scratch, {"docs/screening/NOTES.txt": "| Planted | header |\n| full | 10.1/planted | Planted | unsure |  |\n"})
+        for name, header, rows, due in SCREENING_POINTS:
+            desk_of(scratch, {SCREENING_POINT: SCREENING_LOG.format(header=header, rows=rows)})
+            problems: list[str] = []
+            check_screening_logs(problems, desk)
+            said = [problem.removeprefix(f"{SCREENING_POINT}: ") for problem in problems]
+            if not read_as(said, due):
+                failures += broken(f"of {name} the rules of a screening log said {said or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# What the rules for the folder of passes say of a desk of the proof's own making: a questions file that asks one
+# question, a well-formed reading, one with no chain, one that serves a question the file does not ask, one whose
+# Boundary records one artifact the desk lacks and one search of which nothing was preserved, and a file beside
+# them that is no record.
+REVIEW_FOLDER_DUE: tuple[str, ...] = (
+    "docs/reviews/2026-01-02-planted-no-chain.md: section '## Chain' missing",
+    "docs/reviews/2026-01-02-planted-no-chain.md: block Scope did not run",
+    "docs/reviews/2026-01-02-planted-no-chain.md: block Checks did not run",
+    "docs/reviews/2026-01-02-planted-no-chain.md: block Fold did not run",
+    "docs/reviews/2026-01-02-planted-no-chain.md: is named a reading and its chain did not run Read, which that type cannot go without",
+    "docs/reviews/2026-01-03-planted-unasked.md: serves question 2, which docs/QUESTIONS.md does not ask",
+    "docs/reviews/2026-01-04-planted-recorded.md: recorded evidence names `docs/ghost.json`, which the tree does not hold",
+)
+
+
+def review_folder() -> dict[str, str]:
+    """The files of the desk the rules for the folder of passes are read over."""
+    recorded = "Recorded: the search, preserved as `docs/ghost.json`.\n\nRecorded: a second search, nothing preserved."
+    return {
+        QUESTIONS_FILE: "# Questions\n\nThe planted aim.\n\n## Open\n\n### 1. Does the planted thing hold?\n\nNot yet conjectured.\n",
+        "docs/reviews/2026-01-01-planted-sound.md": REVIEW_TEMPLATE,
+        "docs/reviews/2026-01-02-planted-no-chain.md": REVIEW_TEMPLATE.replace("## Chain", "## Links"),
+        "docs/reviews/2026-01-03-planted-unasked.md": REVIEW_TEMPLATE.replace("of question 1.", "of question 2."),
+        "docs/reviews/2026-01-04-planted-recorded.md": BOUNDED_READING.format(line=recorded),
+        "docs/reviews/NOTES.txt": "Path: nothing\n",
+    }
+
+
+def prove_review_folder() -> int:
+    """Over a desk of the proof's own making, the rules for the folder of passes hold each pass to its shape and to the questions the desk asks, hold each Recorded line of a Boundary to what the tree holds, read no file that is no record, and say nothing of a desk with no such folder."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        bare: list[str] = []
+        check_reviews(bare, Path(scratch))
+        if bare:
+            failures += broken(f"a desk with no folder of passes was held to a pass's rules: {bare[:2]}")
+        problems: list[str] = []
+        check_reviews(problems, desk_of(scratch, review_folder()))
+    if not read_as(problems, REVIEW_FOLDER_DUE):
+        failures += broken(f"of a desk's folder of passes the rules said {problems or 'nothing'}, where {list(REVIEW_FOLDER_DUE)} was due")
+    return failures
+
+
+# The arrival proof's repository holds one project. Its first commit, from before the rules, holds a pass with no
+# type, a misheaded screening log, a record with text shaped like a key and outside the form, and a readme and a
+# flat document with the same; its second brings this audit and one more of each record; its third adds one more
+# of each; and one more of each stands on disk in no commit. Every pass records an artifact the tree lacks. The
+# words below are those of the findings the proof reads, and each line due is given by the words it opens with.
+ARRIVAL_WORDS = ("names no type the rulebook lists", "a screening log opens its table with", "reads as a key", "recorded evidence names")
+ARRIVAL_DUE: tuple[str, ...] = (
+    "README.md: [planted9990word] reads as a key and is outside the form, so no check resolves it",
+    "docs/PLANTED.md: [planted9989word] reads as a key and is outside the form, so no check resolves it",
+    "docs/decisions/0002-planted-with-key.md: [planted9992word] reads as a key and is outside the form, so no check resolves it",
+    "docs/decisions/0003-planted-new-key.md: [planted9993word] reads as a key and is outside the form, so no check resolves it",
+    "docs/decisions/0004-planted-loose-key.md: [planted9994word] reads as a key and is outside the form, so no check resolves it",
+    "docs/reviews/2026-01-01-planted-old-pass.md: recorded evidence names `docs/ghost-old.json`, which the tree does not hold",
+    "docs/reviews/2026-01-02-planted-with-pass.md: names no type the rulebook lists",
+    "docs/reviews/2026-01-02-planted-with-pass.md: recorded evidence names `docs/ghost-with.json`, which the tree does not hold",
+    "docs/reviews/2026-01-03-planted-new-pass.md: names no type the rulebook lists",
+    "docs/reviews/2026-01-03-planted-new-pass.md: recorded evidence names `docs/ghost-new.json`, which the tree does not hold",
+    "docs/reviews/2026-01-04-planted-loose-pass.md: names no type the rulebook lists",
+    "docs/reviews/2026-01-04-planted-loose-pass.md: recorded evidence names `docs/ghost-loose.json`, which the tree does not hold",
+    "docs/screening/2026-01-02-planted-with-log.md: a screening log opens its table with | Stage | Id | Work | Decision | Reason |",
+    "docs/screening/2026-01-03-planted-new-log.md: a screening log opens its table with | Stage | Id | Work | Decision | Reason |",
+    "docs/screening/2026-01-04-planted-loose-log.md: a screening log opens its table with | Stage | Id | Work | Decision | Reason |",
+)
+
+
+def arrival_files(age: str, number: int) -> dict[str, bytes]:
+    """One pass with no type, one misheaded log and one record with text outside the form of a key, each named for the age given."""
+    day = f"2026-01-0{number}"
+    return {
+        f"docs/reviews/{day}-planted-{age}-pass.md": f"# Planted pass\n\nDate: {day}\n\n## Boundary\n\nRecorded: the search, preserved as `docs/ghost-{age}.json`.\n".encode(),
+        f"docs/screening/{day}-planted-{age}-log.md": SCREENING_LOG.format(header="| Planted | Id | Work | Decision | Reason |", rows=ONE_PASSED).encode(),
+        f"docs/decisions/000{number}-planted-{age}-key.md": history_record(f"000{number}", f"Planted {age} key", f"It cites [planted999{number}word] here."),
+    }
+
+
+def arrival_said() -> list[str]:
+    """What a copy of this audit says, under the rules that bind a record from their arrival, of a repository of the proof's own making."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        commits = (
+            arrival_files("old", 1) | {"README.md": b"# Planted\n\nIt cites [planted9990word] here.\n", "docs/PLANTED.md": b"# Planted\n\nIt cites [planted9989word] here.\n"},
+            arrival_files("with", 2) | {AUDIT_HOME: Path(__file__).read_bytes()},
+            arrival_files("new", 3),
+        )
+        for index, files in enumerate((*commits, arrival_files("loose", 4))):
+            for rel, data in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            if index < len(commits):
+                fixture_commit(root)
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line for line in done.stdout.splitlines() if any(words in line for words in ARRIVAL_WORDS))
+
+
+def prove_rule_arrivals() -> int:
+    """In a repository of the proof's own making, a copy of this audit holds a pass to its type, a screening log to its header and a record to the form of a key where the record came with the rule, after it or stands in no commit, and never where it landed before the rule; a living document is held to the form of a key whatever its age, and a pass of any age to the artifacts its Boundary records."""
+    said = arrival_said()
+    if len(said) == len(ARRIVAL_DUE) and all(line.startswith(start) for line, start in zip(said, ARRIVAL_DUE, strict=True)):
+        return 0
+    strays = [line for line in said if not any(line.startswith(start) for start in ARRIVAL_DUE)]
+    missed = [start for start in ARRIVAL_DUE if not any(line.startswith(start) for line in said)]
+    return broken(f"of the records planted before, with and after the rules the audit said {strays[:3] or 'nothing'} beyond what was due and left unsaid {missed[:3] or 'nothing'}")
+
+
+# The points of the depth advice, each read without a run over a desk of the proof's own making: one supported
+# claim whose evidence cites one work, and one pass that read that work by its abstract. A point is the desk's
+# files changed, and the advice then due, each by the words it opens with.
+SHALLOW_DESK: dict[str, str] = {
+    "docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- None named.\n",
+    "docs/reviews/2026-01-01-planted-shallow-pass.md": "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n",
+}
+SHALLOW_POINTS: tuple[tuple[str, dict[str, str | None], tuple[str, ...]], ...] = (
+    ("the desk as it stands", {}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a claim whose threats cite the key", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- Depth. Read at abstract depth [planted9999].\n"}, ()),
+    ("a claim whose threats show the key in a code span", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- Depth. The key `[planted9999]` is read by its abstract.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a claim whose evidence shows the key in a code span", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe form of its key is `[planted9999]`.\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a later pass that read the work whole", {"docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-01-02\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ()),
+    ("a pass that read the work whole on the day another read its abstract", {"docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ()),
+    ("a pass that lists the work by its abstract after one read it whole", {"docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-01-02\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-03-planted-relisting-pass.md": "# Planted pass\n\nDate: 2026-01-03\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ()),
+    ("two passes that read the abstract on two days", {"docs/reviews/2026-01-03-planted-relisting-pass.md": "# Planted pass\n\nDate: 2026-01-03\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-03-planted-relisting-pass.md",)),
+    ("two passes that read the abstract on one day", {"docs/reviews/2026-01-03-planted-relisting-pass.md": "# Planted pass\n\nDate: 2026-01-03\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-03-planted-twin-pass.md": "# Planted pass\n\nDate: 2026-01-03\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-03-planted-twin-pass.md",)),
+    ("a later pass that knows the work at second hand", {"docs/reviews/2026-01-03-planted-relisting-pass.md": "# Planted pass\n\nDate: 2026-01-03\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] secondary\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a work known at second hand alone", {"docs/reviews/2026-01-01-planted-shallow-pass.md": "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] secondary\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at secondary depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("the later pass by its date under the earlier name", {"docs/reviews/2026-01-01-planted-shallow-pass.md": "# Planted pass\n\nDate: 2026-01-05\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-01-02\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("the later pass by its date, with spaces after the date", {"docs/reviews/2026-01-01-planted-shallow-pass.md": "# Planted pass\n\nDate: 2026-01-05  \nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-01-02\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a pass with no date beside a dated one", {"docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a pass dated on a day that is none beside a dated one", {"docs/reviews/2026-01-02-planted-deep-pass.md": "# Planted pass\n\nDate: 2026-13-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] abstract\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a work marked in a row of a table", {"docs/reviews/2026-01-01-planted-shallow-pass.md": "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n| Key | Depth | Facet |\n| --- | --- | --- |\n| [planted9999] | abstract | x |\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("a claim that is a conjecture", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a stale claim", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Stale\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a claim whose status runs on", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported, mostly\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a key no pass names", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted8888].\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a key cited in the claim's own words and not in its evidence", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx [planted9999].\n\n## Evidence\n\nA planted run.\n\n## Threats\n\n- None named.\n"}, ()),
+    ("a key cited twice in the evidence", {"docs/claims/0001-planted-shallow.md": "# 0001. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999]. It says so again [planted9999].\n\n## Threats\n\n- None named.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md",)),
+    ("two claims on one work", {"docs/claims/0002-planted-second.md": "# 0002. Planted shallow claim\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n## Evidence\n\nThe work says so in its abstract [planted9999].\n\n## Threats\n\n- None named.\n"}, ("docs/claims/0001-planted-shallow.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md", "docs/claims/0002-planted-second.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-01-planted-shallow-pass.md")),
+    ("a desk with no pass", {"docs/reviews/2026-01-01-planted-shallow-pass.md": None}, ()),
+    ("a desk with no claim", {"docs/claims/0001-planted-shallow.md": None}, ()),
+)
+
+
+def prove_shallow_points() -> int:
+    """Each point of the depth advice, read without a run over a desk of the proof's own making, advises of what is due and no other: a supported claim on a work no pass read whole, by the deepest depth any pass read it at and the latest pass that read it that deep, the later by its date and then by its name, until its threats cite the key or a pass reads the work whole."""
+    failures = 0
+    for name, changes, due in SHALLOW_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            advice: list[str] = []
+            advise_shallow_reads(advice, desk_of(scratch, SHALLOW_DESK | changes))
+        if not read_as(advice, due):
+            failures += broken(f"of {name} the depth advice said {advice or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+# The points of the custom-chain advice, each read without a run over a folder of passes of the proof's own
+# making: the passes, the ones main does not hold yet, and the advice then due, each by the words it opens with.
+CUSTOM_POINTS: tuple[tuple[str, dict[str, str], tuple[str, ...], tuple[str, ...]], ...] = (
+    ("a custom pass alone", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md",), ()),
+    ("two custom passes that ran the same blocks, neither landed", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ("docs/reviews/2026-01-01-planted-first-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-02-planted-second-custom.md ran as well", "docs/reviews/2026-01-02-planted-second-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md ran as well")),
+    ("two custom passes that ran the same blocks, the second not landed", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-02-planted-second-custom.md",), ("docs/reviews/2026-01-02-planted-second-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md ran as well",)),
+    ("two custom passes that ran the same blocks, the first not landed", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md",), ("docs/reviews/2026-01-01-planted-first-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-02-planted-second-custom.md ran as well",)),
+    ("two custom passes that ran the same blocks, both landed", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, (), ()),
+    ("a custom pass that ran one block more", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Fetch: ran by the agent, one copy.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ()),
+    ("a custom pass that handed one block more to the owner", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Fetch: handed to the owner, returned, one copy.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ()),
+    ("a custom pass that still waits for one block more", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Fetch: handed to the owner, pending, one copy.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ()),
+    ("a custom pass that skipped one block more", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Fetch: skipped, the copy was in hand.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ("docs/reviews/2026-01-01-planted-first-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-02-planted-second-custom.md ran as well", "docs/reviews/2026-01-02-planted-second-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md ran as well")),
+    ("a reading that ran a custom pass's blocks", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: reading\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ()),
+    ("a pass with no type that ran a custom pass's blocks", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ()),
+    ("the same blocks in another order", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Read: ran by the agent, the one work whole.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"), ("docs/reviews/2026-01-01-planted-first-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-02-planted-second-custom.md ran as well", "docs/reviews/2026-01-02-planted-second-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md ran as well")),
+    ("three custom passes that ran the same blocks, the last not landed", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-03-planted-third-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-03-planted-third-custom.md",), ("docs/reviews/2026-01-03-planted-third-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md and docs/reviews/2026-01-02-planted-second-custom.md ran as well",)),
+    ("a pass not landed that the folder does not hold", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/2026-01-09-planted-nowhere.md",), ()),
+    ("a file beside the passes that is no record", {"docs/reviews/2026-01-01-planted-first-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/2026-01-02-planted-second-custom.md": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n", "docs/reviews/NOTES.txt": "# Planted pass\n\nDate: 2026-01-01\nPath: custom\n\n## Slice\n\nFirst pass over the planted slice of question 1.\n\n## Chain\n\n- Scope: ran by the owner, the planted slice.\n- Read: ran by the agent, the one work whole.\n- Checks: ran by the agent, every key resolves, none retracted.\n- Fold: ran by the agent, the ledger did not move.\n\n## Found\n\n- [planted9999] full\n\n## Changed\n\nNothing in the ledger.\n\n## Left out\n\nEvery database.\n"}, ("docs/reviews/NOTES.txt",), ()),
+)
+
+
+def prove_custom_points() -> int:
+    """Each point of the custom-chain advice, read without a run over a folder of passes of the proof's own making, advises of what is due and no other: a custom pass main does not hold that ran or handed over the blocks another custom pass did, whatever their order, each named with the others; and a tree that is not this audit's own is advised of nothing, since its passes are never read against this tree's history."""
+    failures = 0
+    for name, files, unlanded, due in CUSTOM_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            desk = desk_of(scratch, files)
+            found = repeated_custom_chains(desk / "docs/reviews", set(unlanded))
+            other: list[str] = []
+            advise_custom_chains(other, desk)
+        if not read_as(found, due):
+            failures += broken(f"of {name} the custom-chain advice said {found or 'nothing'}, where {list(due) or 'nothing'} was due")
+        if other:
+            failures += broken(f"of {name}, in a tree that is not this audit's own, the custom-chain advice was given against this tree's history: {other[:2]}")
+    return failures
+
+
+# The custom-chain proof's repository: a branch named main whose one commit holds this audit and a custom pass,
+# and on disk, in no commit, a second custom pass that ran the same blocks.
+CUSTOM_HISTORY_DUE = (
+    "docs/reviews/2026-01-02-planted-second-custom.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-01-planted-first-custom.md ran as well",
+)
+
+
+def custom_history_said() -> list[str]:
+    """What a copy of this audit advises of custom chains in a repository of the proof's own making."""
+    landed, loose = "docs/reviews/2026-01-01-planted-first-custom.md", "docs/reviews/2026-01-02-planted-second-custom.md"
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q", "-b", "main")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        desk_of(scratch, {landed: planted_custom()})
+        fixture_commit(root)
+        desk_of(scratch, {loose: planted_custom()})
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line.strip() for line in done.stdout.splitlines() if "runs the custom chain" in line)
+
+
+def prove_custom_history() -> int:
+    """In a repository of the proof's own making, a copy of this audit advises of the custom pass main does not hold yet, naming the pass main holds that ran the same blocks, and advises nothing of the pass main holds."""
+    said = custom_history_said()
+    if len(said) == len(CUSTOM_HISTORY_DUE) and all(line.startswith(start) for line, start in zip(said, CUSTOM_HISTORY_DUE, strict=True)):
+        return 0
+    return broken(f"of a custom pass main holds and one it does not, the audit advised {said or 'nothing'}, where {list(CUSTOM_HISTORY_DUE)} was due")
 
 
 @contextmanager
@@ -3292,383 +4269,14 @@ def planted_logs() -> Generator[tuple[Path, Path]]:
             bibliography.write_bytes(original_bibliography)
 
 
-def prove_counted_plants() -> int:
-    """Each plant on the well-formed systematic review raises its finding, and the review, its conceded form and a mapping study with its table raise nothing."""
-    failures = 0
-    with planted_logs() as (review, log):
-        log.write_text(SCREENING_LOG.format(header=LOG_HEADER, rows=ONE_PASSED), encoding="utf-8")
-        for changes, expect in COUNTED_PLANTS:
-            review.write_text(changed(COUNTED_TEMPLATE, changes), encoding="utf-8")
-            problems, _ = run(ROOT)
-            if expect and not any(expect in p for p in problems):
-                failures += broken(f"the counted plant {changes[1::2]} did not raise {expect!r}")
-            if not expect and any("planted-logged" in p for p in problems):
-                failures += broken(f"a well-formed counted pass raised {[p for p in problems if 'planted-logged' in p][:2]}")
-    return failures
-
-
-def prove_screening_plants() -> int:
-    """A log whose table is misheaded, unreasoned, unsure at full text or out of step with the funnel raises, and a well-formed log raises nothing."""
-    failures = 0
-    with planted_logs() as (review, log):
-        review.write_text(COUNTED_TEMPLATE, encoding="utf-8")
-        for header, rows, expect in SCREENING_PLANTS:
-            log.write_text(SCREENING_LOG.format(header=header, rows=rows), encoding="utf-8")
-            problems, _ = run(ROOT)
-            if expect and not any(expect in p for p in problems):
-                failures += broken(f"the screening plant did not raise {expect!r}")
-            if not expect and any("planted-log" in p for p in problems):
-                failures += broken(f"a well-formed screening log raised {[p for p in problems if 'planted-log' in p][:2]}")
-    return failures
-
-
-def prove_menu_plants() -> int:
-    """A table of types that lists a type the audit does not know, drops one it does, or gives one another core raises, and the guide as it stands raises nothing."""
-    guide = ROOT / "docs/PASSES.md"
-    if not guide.exists():
-        print("menu plants skipped: no docs/PASSES.md in this tree")
-        return 0
-    original = guide.read_bytes()
-    text = original.decode("utf-8")
-    failures = 0
-    try:
-        for changes, expect in MENU_PLANTS:
-            guide.write_bytes(changed(text, changes).encode("utf-8"))
-            failures += expect_finding(run(ROOT)[0], expect, f"the table of types changed by {changes[1]!r}")
-    finally:
-        guide.write_bytes(original)
-    return failures
-
-
-EXTENSION_SLICE = "Extends [the prior pass](2026-01-01-planted-prior.md) over the planted slice of question 1 from {since}."
-# A document of another kind linked in a Slice, here the bibliography the proof itself writes: context beside a pass, and no pass alone.
-BESIDE_SLICE = EXTENSION_SLICE.format(since="2025-12-31") + " Its works stand in [the bibliography](../BIBLIOGRAPHY.md)."
-ALONE_SLICE = "Extends the reading kept in [the bibliography](../BIBLIOGRAPHY.md) over the planted slice of question 1 from 2025-12-31."
-
-
-def prove_extension_plants() -> int:
-    """An extending pass without its date, or dated on or after the day of the pass it extends, raises, one dated before it raises nothing whatever else its Slice links, and a Slice linking no review record names no pass."""
-    failures = 0
-    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
-    original = bibliography.read_bytes() if bibliography.exists() else None
-    bibliography.write_bytes((original or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY)
-    prior = ROOT / "docs/reviews/2026-01-01-planted-prior.md"
-    extension = ROOT / "docs/reviews/2026-01-02-planted-extension.md"
-    prior.write_text(REVIEW_TEMPLATE, encoding="utf-8")
-    base = REVIEW_TEMPLATE.replace("Date: 2026-01-01", "Date: 2026-01-02")
-    first = "First pass over the planted slice of question 1."
-    cases = (
-        (base.replace(first, "Extends [the prior pass](2026-01-01-planted-prior.md) over the planted slice of question 1."), "names the date it extends from", True),
-        (base.replace(first, EXTENSION_SLICE.format(since="2026-01-01")), "on or after 2026-01-01", True),
-        (base.replace(first, EXTENSION_SLICE.format(since="2025-12-31")), "planted-extension", False),
-        (base.replace(first, BESIDE_SLICE), "planted-extension", False),
-        (base.replace(first, ALONE_SLICE), "names the prior pass it extends", True),
-    )
-    try:
-        for content, needle, wanted in cases:
-            extension.write_text(content, encoding="utf-8")
-            found = any(needle in p for p in run(ROOT)[0])
-            if found != wanted:
-                failures += 1
-                verb = "did not raise" if wanted else "wrongly raised"
-                print(f"WRONG: the extension plant {verb} {needle!r}")
-    finally:
-        extension.unlink(missing_ok=True)
-        prior.unlink()
-        if original is None:
-            bibliography.unlink()
-        else:
-            bibliography.write_bytes(original)
-    return failures
-
-
-def planted_homes(recorded: str, verified: str) -> str:
-    """The line the verification proof plants under the first question, so its planted claims serve one as a standing claim must."""
-    return (
-        f"- Planted. [claim {recorded}, Planted advisory](claims/{recorded}-planted-recorded.md) and"
-        f" [claim {verified}, Planted advisory](claims/{verified}-planted-verified.md) rest here for the selftest."
-    )
-
-
-def plant_under_question(original: bytes, line: str) -> bytes:
-    """The questions file with one line planted under its first question, or unchanged where it asks none."""
-    text = original.decode("utf-8")
-    heading = QUESTION_HEADING.search(text)
-    if heading is None:
-        return original
-    return (text[:heading.end()] + "\n\n" + line + text[heading.end():]).encode()
-
-
-def withdrawn_line() -> str | None:
-    """A withdrawal citing the tree's first decision record with its title, or None where the tree has no record to cite."""
-    folder = ROOT / "docs/decisions"
-    records = sorted(folder.glob("*.md")) if folder.is_dir() else []
-    if not records:
-        return None
-    title = record_title(records[0])
-    if title is None:
-        return None
-    return f"Withdrawn by [decision {records[0].name[:4]}, {title}](decisions/{records[0].name})."
-
-
-def expect_question_plant(content: bytes, needle: str, wanted: bool, label: str) -> int:
-    """Whether the questions file as planted raises, or stays silent on, the finding named."""
-    (ROOT / QUESTIONS_FILE).write_bytes(content)
-    found = any(needle in p for p in run(ROOT)[0])
-    if found == wanted:
-        return 0
-    verb = "did not raise" if wanted else "wrongly raised"
-    print(f"WRONG: {label} {verb} {needle!r}")
-    return 1
-
-
-def prove_question_plants() -> int:
-    """Each plant in the questions file raises its finding, and a question with nothing yet, or withdrawn by a record, raises nothing.
-
-    The file is a living document the tree always carries, so each plant borrows it, appending a
-    question after its last or replacing it whole, and its bytes are restored afterwards.
-    """
-    failures = 0
-    path = ROOT / QUESTIONS_FILE
-    original = path.read_bytes()
-    asked = asked_questions(ROOT)
-    following = (asked[-1] if asked else 0) + 1
-    appended: list[tuple[str, str, bool]] = [
-        (f"### {following + 7}. A planted question?\n\n- Not yet conjectured.", "count from 1 without a gap", True),
-        (f"### {following}. A planted question?\n\nNothing stands under it yet.", f"question {following} names no claim", True),
-        (f"### {following}. A planted question?\n\nWithdrawn.", f"question {following} is withdrawn without the record", True),
-        (f"### {following}. A planted question?\n\n- Not yet conjectured.", f"question {following}", False),
-    ]
-    withdrawn = withdrawn_line()
-    if withdrawn is None:
-        print("withdrawn question plant skipped: no decision record to cite")
-    else:
-        appended.append((f"### {following}. A planted question?\n\n{withdrawn}", f"question {following}", False))
-    whole = [
-        ("# Planted\n\n## The questions\n\n### 1. Planted?\n\n- Not yet conjectured.\n", "opens with no aim"),
-        ("# Planted\n\nAn aim without a question.\n", "asks no question"),
-    ]
-    try:
-        for plant, needle, wanted in appended:
-            planted = original.rstrip(b"\n") + b"\n\n" + plant.encode() + b"\n"
-            failures += expect_question_plant(planted, needle, wanted, f"questions plant {plant.splitlines()[0]!r}")
-        for content, needle in whole:
-            failures += expect_question_plant(content.encode(), needle, True, "whole questions plant")
-    finally:
-        path.write_bytes(original)
-    return failures
-
-
-def prove_shallow_read_advice() -> int:
-    """A Supported claim resting on a key read at abstract depth is advised once, silent when its threats name the key, silent once a later pass reads the work whole, and silent still when a pass after that lists the work less deeply.
-
-    The advice names the deepest depth any pass read the work at and the latest pass that read it
-    that deep, the later by filename where two ran on one day.
-    """
-    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
-    original = bibliography.read_bytes() if bibliography.exists() else None
-    bibliography.write_bytes((original or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY)
-    reviews = ROOT / "docs/reviews"
-    reviews_existed = reviews.exists()
-    reviews.mkdir(exist_ok=True)
-    shallow = reviews / "2026-01-01-planted-shallow-pass.md"
-    deep = reviews / "2026-01-02-planted-deep-pass.md"
-    relisted = reviews / "2026-01-03-planted-relisting-pass.md"
-    twin = reviews / "2026-01-03-planted-twin-pass.md"
-    claim = ROOT / "docs/claims" / f"{free_number(ROOT / 'docs/claims', 900)}-planted-shallow-claim.md"
-    failures = 0
-    try:
-        shallow.write_text(planted_reading("2026-01-01", "abstract"), encoding="utf-8")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, True, "a claim resting on an abstract read was not advised")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- Depth. Read at abstract depth [planted9999]."), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, False, "a claim whose threats name the key was still advised")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
-        deep.write_text(planted_reading("2026-01-02", "full"), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, False, "a claim whose work a later pass read whole was still advised")
-        relisted.write_text(planted_reading("2026-01-03", "abstract"), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, False, "a claim whose work a pass read whole was advised again when a later pass listed it at abstract depth")
-        deep.unlink()
-        failures += expect_shallow_advice(claim.name, True, "the advice did not name the latest pass that read the work at its deepest", f"abstract depth in docs/reviews/{relisted.name}")
-        twin.write_text(planted_reading("2026-01-03", "abstract"), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, True, "of two passes of one day the advice did not name the later by filename", f"abstract depth in docs/reviews/{twin.name}")
-        twin.unlink()
-        relisted.write_text(planted_reading("2026-01-03", "secondary"), encoding="utf-8")
-        failures += expect_shallow_advice(claim.name, True, "a later listing at secondary depth lowered a work read at abstract depth", f"abstract depth in docs/reviews/{shallow.name}")
-    finally:
-        for path in (shallow, deep, relisted, twin, claim):
-            path.unlink(missing_ok=True)
-        if original is None:
-            bibliography.unlink()
-        else:
-            bibliography.write_bytes(original)
-        if not reviews_existed and not any(reviews.iterdir()):
-            reviews.rmdir()
-    return failures
-
-
 def planted_reading(day: str, depth: str) -> str:
     """The well-formed reading run on a given day with its one work read at a given depth."""
     return REVIEW_TEMPLATE.replace("Date: 2026-01-01", f"Date: {day}").replace("- [planted9999] full", f"- [planted9999] {depth}")
 
 
-def expect_shallow_advice(claim_name: str, wanted: bool, wrong: str, named: str = "abstract depth") -> int:
-    """Whether the depth advisory names the claim as wanted, in the words given, one failure otherwise."""
-    found = [a for a in run(ROOT)[1] if claim_name in a and named in a]
-    if bool(found) == wanted:
-        return 0
-    print(f"WRONG: {wrong}, {found}")
-    return 1
-
-
-# What each plant adds to the chain of the second of two custom passes, and whether the pair is advised.
-RAN_MORE = "- Fetch: ran by the agent, one copy.\n"
-HANDED_MORE = "- Fetch: handed to the owner, returned, one copy.\n"
-WAITING_MORE = "- Fetch: handed to the owner, pending, one copy.\n"
-SKIPPED_MORE = "- Fetch: skipped, the copy was in hand.\n"
-# The blocks the planted custom passes ran, as the advice names them, in the rulebook's order whatever the order of their lines.
-CUSTOM_RAN = "runs the custom chain Scope, Read, Checks, Fold, which"
-CUSTOM_PLANTS = [
-    ("", True, "two custom passes that ran the same blocks were not advised"),
-    (RAN_MORE, False, "a custom pass that ran one block more was advised"),
-    (HANDED_MORE, False, "a custom pass that handed one block more to the owner was advised"),
-    (WAITING_MORE, False, "a block a custom pass handed over and still waits for was not counted among its blocks"),
-    (SKIPPED_MORE, True, "a block a custom pass skipped was counted as a block it ran"),
-]
-
-
 def planted_custom(extra: str = "", path: str = "custom") -> str:
     """The well-formed reading under another type's name, with one more line in its chain where one is given."""
     return REVIEW_TEMPLATE.replace("Path: reading", f"Path: {path}").replace(READ_LINE, READ_LINE + extra)
-
-
-def prove_custom_chain_advice() -> int:
-    """A custom pass main does not hold that runs the blocks another custom pass ran is advised, and nothing else is.
-
-    A pass alone, a pass that ran or handed over one block more, and a pass of another type with
-    the same blocks are passed over, a skipped block is no block run, the order of the lines
-    decides nothing, and a pass main already holds is never advised, which the proof shows by
-    naming which of the two is unlanded.
-    """
-    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
-    original = bibliography.read_bytes() if bibliography.exists() else None
-    bibliography.write_bytes((original or b"# Bibliography\n").rstrip(b"\n") + b"\n" + PLANTED_ENTRY)
-    reviews = ROOT / "docs/reviews"
-    reviews_existed = reviews.exists()
-    reviews.mkdir(exist_ok=True)
-    first = reviews / "2026-01-01-planted-first-custom.md"
-    second = reviews / "2026-01-02-planted-second-custom.md"
-    failures = 0
-    try:
-        first.write_text(planted_custom(), encoding="utf-8")
-        failures += expect_custom_advice([], "a custom pass alone was advised")
-        for extra, advised, wrong in CUSTOM_PLANTS:
-            second.write_text(planted_custom(extra), encoding="utf-8")
-            failures += expect_custom_advice([first.name, second.name] if advised else [], wrong)
-        second.write_text(planted_custom(path="reading"), encoding="utf-8")
-        failures += expect_custom_advice([], "a reading that ran a custom pass's blocks was advised")
-        second.write_text(planted_custom().replace(READ_LINE, "").replace("- Fold:", READ_LINE + "- Fold:"), encoding="utf-8")
-        failures += expect_custom_advice([first.name, second.name], "the same blocks in another order were not advised")
-        failures += expect_landed_silence(reviews, first.name, second.name)
-        failures += expect_other_tree_unread(first, second)
-    finally:
-        for path in (first, second):
-            path.unlink(missing_ok=True)
-        if original is None:
-            bibliography.unlink()
-        else:
-            bibliography.write_bytes(original)
-        if not reviews_existed and not any(reviews.iterdir()):
-            reviews.rmdir()
-    return failures
-
-
-def expect_custom_advice(names: list[str], wrong: str) -> int:
-    """Whether the audit advises exactly the named passes about a custom chain, each line opening with its own pass and naming the other, one failure otherwise."""
-    found = sorted(a for a in run(ROOT)[1] if "runs the custom chain" in a)
-    opened = [name for name, line in zip(names, found, strict=False) if line.startswith(f"docs/reviews/{name}:")]
-    if len(found) == len(names) == len(opened) and all(other in line and CUSTOM_RAN in line for line in found for other in names):
-        return 0
-    print(f"WRONG: {wrong}, {found}")
-    return 1
-
-
-def expect_landed_silence(reviews: Path, first: str, second: str) -> int:
-    """Of two custom passes with the same blocks only the unlanded are advised, so the pair is silent once both have landed."""
-    one, other = f"docs/reviews/{first}", f"docs/reviews/{second}"
-    wanted: tuple[tuple[set[str], int], ...] = (({one, other}, 2), ({other}, 1), ({one}, 1), (set(), 0))
-    failures = 0
-    for unlanded, count in wanted:
-        found = repeated_custom_chains(reviews, unlanded)
-        if len(found) != count or any(not line.startswith(tuple(f"{rel}:" for rel in unlanded)) for line in found):
-            print(f"WRONG: with {sorted(unlanded)} unlanded, the custom chain was advised as {found}")
-            failures += 1
-    return failures
-
-
-def expect_other_tree_unread(first: Path, second: Path) -> int:
-    """Another tree is never read against this tree's history: with no passes it names the advisory as not run, and holding the same two passes it is advised of nothing."""
-    with tempfile.TemporaryDirectory() as scratch:
-        other = Path(scratch)
-        if not any("advise_custom_chains did not run" in line for line in unrun_checks(other)):
-            print("WRONG: a tree with no passes did not name the custom-chain advisory as not run")
-            return 1
-        (other / "docs/reviews").mkdir(parents=True)
-        for path in (first, second):
-            (other / "docs/reviews" / path.name).write_bytes(path.read_bytes())
-        advice: list[str] = []
-        advise_custom_chains(advice, other)
-        if advice:
-            print(f"WRONG: another tree's custom passes were advised against this tree's history, {advice}")
-            return 1
-    return 0
-
-
-# A bibliography the standing plants rewrite for their run, restored byte for byte afterwards.
-STANDING_BIBLIOGRAPHY = (
-    "# Bibliography\n\nPlanted for the selftest.\n\nEvidence floor: {floor}\n\n"
-    "- **planted9999**: Planted, P. 9999. A work entered by the selftest and removed\n"
-    "  after it. Source: {standing}.\n"
-)
-
-
-def prove_standing_plants() -> int:
-    """An entry without a standing and an illegal floor are reported; a claim below the floor is advised until its threats name the key; a stale preprint check is advised until it moves."""
-    bibliography = ROOT / "docs/BIBLIOGRAPHY.md"
-    original = bibliography.read_bytes() if bibliography.exists() else None
-    claim = ROOT / "docs/claims" / f"{free_number(ROOT / 'docs/claims', 900)}-planted-standing-claim.md"
-    failures = 0
-    try:
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="gossip", standing="reviewed").replace(" Source: reviewed.", ""), encoding="utf-8")
-        problems, _ = run(ROOT)
-        failures += expect_finding(problems, "closes with no standing", "an entry without a standing")
-        failures += expect_finding(problems, "is not one of", "an illegal evidence floor")
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="reviewed", standing="grey, second tier"), encoding="utf-8")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
-        failures += expect_standing_advice(claim.name, "below the floor", True, "a claim resting on a work below the floor was not advised")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- Standing. A blog [planted9999]."), encoding="utf-8")
-        failures += expect_standing_advice(claim.name, "below the floor", False, "a claim whose threats name the key was still advised")
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="retracted", standing="reviewed"), encoding="utf-8")
-        failures += expect_finding(run(ROOT)[0], "is not one of", "a retracted floor")
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="reviewed", standing="retracted, noticed 2026-01-01"), encoding="utf-8")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- None named."), encoding="utf-8")
-        failures += expect_standing_advice(claim.name, "retracted since it was entered", True, "a claim resting on a retracted work was not advised")
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="reviewed", standing="retracted, noticed 2026-01-01").replace("Evidence floor: reviewed\n\n", ""), encoding="utf-8")
-        failures += expect_standing_advice(claim.name, "retracted since it was entered", True, "a claim resting on a retracted work was not advised without a floor")
-        claim.write_text(SHALLOW_CLAIM.format(num=claim.name[:4], threats="- Retraction. Withdrawn [planted9999]."), encoding="utf-8")
-        failures += expect_standing_advice(claim.name, "retracted since it was entered", False, "a claim whose threats name the retracted key was still advised")
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="reviewed", standing="preprint, checked 2020-01-01"), encoding="utf-8")
-        failures += expect_standing_advice("planted9999", "past the", True, "a preprint checked years ago was not advised")
-        today = datetime.now(UTC).date().isoformat()
-        bibliography.write_text(STANDING_BIBLIOGRAPHY.format(floor="reviewed", standing=f"preprint, checked {today}"), encoding="utf-8")
-        failures += expect_standing_advice("planted9999", "past the", False, "a preprint checked today was advised")
-    finally:
-        claim.unlink(missing_ok=True)
-        if original is None:
-            bibliography.unlink()
-        else:
-            bibliography.write_bytes(original)
-    return failures
 
 
 def expect_finding(problems: list[str], needle: str, label: str) -> int:
@@ -3733,329 +4341,8 @@ def still_planted() -> list[str]:
     return [said or f"git {' '.join(back)} was never asked" for back, said in PLANTED_IN_GIT.items()]
 
 
-def expect_standing_advice(name: str, needle: str, wanted: bool, wrong: str) -> int:
-    """Whether the standing advisories name the record as wanted, one failure otherwise."""
-    found = [a for a in run(ROOT)[1] if name in a and needle in a]
-    if bool(found) == wanted:
-        return 0
-    print(f"WRONG: {wrong}, {found}")
-    return 1
-
-
-def prove_movement() -> int:
-    """The movement advisory fires for a current claim past its pin and stays quiet for a resting one."""
-    mover = moved_evidence_pin()
-    if mover is None:
-        print("advisory plants skipped: no arrow's evidence paths have moved in this history")
-        return 0
-    failures = 0
-    arrow_name, old_pin = mover
-    pinned = f"run at arrows/{arrow_name} at {old_pin}."
-    movers: list[tuple[str, str, str, str, bool]] = [
-        ("docs/claims/0099-planted-moving.md", "0099", "Supported", pinned, True),
-        ("docs/claims/0098-planted-resting.md", "0098", "Stale", pinned, False),
-        ("docs/claims/0097-planted-passed.md", "0097", "Superseded by 0099", pinned, False),
-    ]
-    targets = []
-    try:
-        for rel, num, status, evidence, _expect in movers:
-            target = ROOT / rel
-            target.write_text(
-                ADVISORY_BODY.format(num=num, status=status, evidence=evidence), encoding="utf-8"
-            )
-            targets.append(target)
-        _, moved_advice = run(ROOT)
-        for rel, num, status, _evidence, should_fire in movers:
-            fired = any(rel in a for a in moved_advice)
-            if fired != should_fire:
-                failures += 1
-                verb = "did not raise" if should_fire else "wrongly raised"
-                print(f"WRONG: plant {rel} ({status}) {verb} the movement advisory")
-    finally:
-        for target in targets:
-            target.unlink()
-    return failures + prove_verifications(arrow_name, old_pin, pinned)
-
-
-def prove_verifications(arrow_name: str, old_pin: str, pinned: str) -> int:
-    """A legal verification silences the advisory, a recorded observation is never advised, and an illegal verification is a verdict.
-
-    A verification in the arrow's manifest answers a movement whose figures reproduced, so
-    it must silence the advisory; a recorded observation is never advised; a verification
-    at a commit history lacks, or older than the pin, or of a claim that is not current,
-    is a verdict. The planted claims take numbers the ledger does not use and rest under
-    the first question for the run, as a standing claim must, and the manifest's bytes and
-    the questions file's are restored afterwards.
-    """
-    failures = 0
-    manifest_path = ROOT / "docs/arrows" / f"{arrow_name}.md"
-    original_manifest = manifest_path.read_bytes()
-    questions_path = ROOT / QUESTIONS_FILE
-    original_questions = questions_path.read_bytes()
-    head = git("rev-parse", "HEAD")
-    older = git("rev-parse", f"{old_pin}^")
-    claims = ROOT / "docs/claims"
-    recorded = free_number(claims, 900)
-    verified = free_number(claims, int(recorded) + 1)
-    absent = free_number(claims, int(verified) + 1)
-    verified_claim = claims / f"{verified}-planted-verified.md"
-    recorded_claim = claims / f"{recorded}-planted-recorded.md"
-    try:
-        verified_claim.write_text(ADVISORY_BODY.format(num=verified, status="Supported", evidence=pinned), encoding="utf-8")
-        recorded_claim.write_text(
-            ADVISORY_BODY.format(
-                num=recorded,
-                status="Supported",
-                evidence=f"Recorded: one paid run, preserved as `docs/QUESTIONS.md`.\n\n{pinned}",
-            ),
-            encoding="utf-8",
-        )
-        listing = f"\n- Planted: {recorded}-planted-recorded.md and {verified}-planted-verified.md rest here for the selftest.\n"
-        manifest_path.write_bytes(original_manifest.rstrip(b"\n") + f"{listing}- **Verified**: {verified} at {head}.\n".encode())
-        questions_path.write_bytes(plant_under_question(original_questions, planted_homes(recorded, verified)))
-        verified_problems, verified_advice = run(ROOT)
-        if any(verified in a for a in verified_advice):
-            failures += 1
-            print("WRONG: a claim verified in its manifest at HEAD still raised the movement advisory")
-        if any(recorded in a for a in verified_advice):
-            failures += 1
-            print("WRONG: a recorded observation raised the movement advisory")
-        legal_noise = [p for p in verified_problems if verified in p or recorded in p]
-        if legal_noise:
-            failures += 1
-            print(f"WRONG: a legal verification or recorded claim raised {legal_noise[:2]}")
-        bad_lines = [
-            (f"- **Verified**: {verified} at 0123456789ab.\n", "which is not a commit in this history"),
-            (f"- **Verified**: {absent} at {head}.\n", f"verifies {absent}, which is not a current claim pinned to this arrow"),
-        ]
-        if older:
-            bad_lines.append((f"- **Verified**: {verified} at {older}.\n", "which is older than the claim's pin"))
-        else:
-            print("older-verification plant skipped: the first evidence commit has no parent")
-        for line, expect in bad_lines:
-            manifest_path.write_bytes(original_manifest.rstrip(b"\n") + (listing + line).encode())
-            bad_problems, _ = run(ROOT)
-            if not any(expect in p for p in bad_problems):
-                failures += 1
-                print(f"WRONG: manifest line {line.strip()!r} did not raise {expect!r}")
-    finally:
-        manifest_path.write_bytes(original_manifest)
-        questions_path.write_bytes(original_questions)
-        verified_claim.unlink(missing_ok=True)
-        recorded_claim.unlink(missing_ok=True)
-    return failures
-
-
-def prove_quiet_move() -> int:
-    """A move in an arrow's non-evidence bytes alone raises no movement advisory."""
-    quiet_mover = docs_only_moved_pin()
-    if quiet_mover is None:
-        print("docs-only advisory plant skipped: no arrow has moved in non-evidence bytes alone")
-        return 0
-    failures = 0
-    arrow_name, quiet_pin = quiet_mover
-    rel = "docs/claims/0096-planted-quiet.md"
-    target = ROOT / rel
-    target.write_text(
-        ADVISORY_BODY.format(
-            num="0096",
-            status="Supported",
-            evidence=f"run at arrows/{arrow_name} at {quiet_pin}.",
-        ),
-        encoding="utf-8",
-    )
-    try:
-        _, quiet_advice = run(ROOT)
-        if any(rel in a for a in quiet_advice):
-            failures += 1
-            print(f"WRONG: plant {rel} raised the movement advisory for a docs-only move")
-    finally:
-        target.unlink()
-    return failures
-
-
-def prove_tracked_plants() -> int:
-    """Each plant the tracked-tree checks read raises its finding.
-
-    Checks that read the tracked tree need a plant git can see, so these are added with
-    intent-to-add and removed from the index again; nothing reaches a commit.
-    """
-    failures = 0
-    for rel, content, expect in TRACKED_PLANTS:
-        target = ROOT / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-        try:
-            track(rel)
-            tracked_problems, _ = run(ROOT)
-            if not any(expect in p for p in tracked_problems):
-                failures += 1
-                print(f"WRONG: tracked plant {rel} did not raise {expect!r}")
-        finally:
-            untrack(rel)
-            target.unlink()
-            if target.parent != ROOT and not any(target.parent.iterdir()):
-                target.parent.rmdir()
-    return failures
-
-
-def prove_owned_citation_line() -> int:
-    """A tracked line carrying a bare record number beside the same number with its owner raises nothing, so a form kept byte for byte is answered by the comment beside it."""
-    rel = "docs/PLANTED-OWNED.md"
-    target = ROOT / rel
-    target.write_text("# Planted\n\nThe wire form is \"decision 0001\", the style's decision 0001, Planted.\n", encoding="utf-8")
-    try:
-        track(rel)
-        noise = [p for p in run(ROOT)[0] if rel in p and "by bare number" in p]
-        if not noise:
-            return 0
-        print(f"WRONG: an owned citation on the same line was reported as bare: {noise}")
-        return 1
-    finally:
-        untrack(rel)
-        target.unlink()
-
-
-# What the proof of the byte rule plants for one run: a document a check reads itself, with the byte on its fourth
-# line, and five files the rule leaves alone, one that is no text, one the attributes file declares generated, one in
-# the inherited folder, one in an arrow, which the arrow's own audit reads, and one git tracks and the tree no longer
-# holds.
+# A line of text with one byte outside UTF-8, as a file saved in a one-byte encoding holds it.
 FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
-BYTE_DOCUMENT, BYTE_DECLARED, BYTE_GONE = "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "planted-gone.txt"
-BYTE_PLANTS = {
-    BYTE_DOCUMENT: b"# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
-    BYTE_DECLARED: FOREIGN,
-    "planted-bytes.bin": b"\0" + FOREIGN,
-    "docs/inherited/0001-planted-bytes.md": b"# 0001. Planted\n\n" + FOREIGN,
-    "arrows/planted-bytes/notes.txt": FOREIGN,
-    BYTE_GONE: FOREIGN,
-}
-
-
-def sweep_plant(rel: str) -> None:
-    """Take one planted path out of the index and the tree, with every folder it emptied below the root."""
-    untrack(rel)
-    folder = (ROOT / rel).parent
-    (ROOT / rel).unlink(missing_ok=True)
-    while folder != ROOT and folder.exists() and not any(folder.iterdir()):
-        folder.rmdir()
-        folder = folder.parent
-
-
-def prove_foreign_bytes() -> int:
-    """A tracked document holding a byte outside UTF-8 is named by its file and line while the run reads on to the document's other finding, and a file that is no text, a declared one, an inherited one, an arrow's and one the tree no longer holds are named for no byte; every plant and the declaration leave."""
-    attributes = ROOT / ".gitattributes"
-    original = attributes.read_bytes() if attributes.exists() else None
-    failures = 0
-    try:
-        attributes.write_bytes((original or b"") + f"\n{BYTE_DECLARED} linguist-generated\n".encode())
-        for rel, data in BYTE_PLANTS.items():
-            (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
-            (ROOT / rel).write_bytes(data)
-            track(rel)
-        (ROOT / BYTE_GONE).unlink()
-        problems, _ = run(ROOT)
-        for needle in (f"{BYTE_DOCUMENT}:4: {FOREIGN_BYTE}", f"{BYTE_DOCUMENT}: not registered in the AGENTS.md index"):
-            if not any(needle in p for p in problems):
-                failures += broken(f"a tracked document holding a byte outside UTF-8 did not raise {needle!r}")
-        named = sorted(p.split(":", 1)[0] for p in problems if FOREIGN_BYTE in p)
-        if named != [BYTE_DOCUMENT]:
-            failures += broken(f"the byte rule named {named}, where one document alone holds a byte it judges")
-    finally:
-        for rel in BYTE_PLANTS:
-            sweep_plant(rel)
-        if original is None:
-            attributes.unlink(missing_ok=True)
-        else:
-            attributes.write_bytes(original)
-    return failures
-
-
-def prove_declared_dashes() -> int:
-    """A tracked file over the budget, carrying an invisible character and a banned word, that the attributes file declares linguist-generated raises nothing and is advised nothing, and the file and the declaration both leave."""
-    attributes = ROOT / ".gitattributes"
-    original = attributes.read_bytes() if attributes.exists() else None
-    rel = "docs/PLANTED-DECLARED.md"
-    target = ROOT / rel
-    attributes.write_bytes((original or b"") + f"\n{rel} linguist-generated\n".encode())
-    target.write_text("\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\n", encoding="utf-8")
-    try:
-        track(rel)
-        problems, advice = run(ROOT)
-        noise = [p for p in problems if rel in p and "carries" in p]
-        noise += [a for a in advice if rel in a and "inflated vocabulary" in a]
-        if not noise:
-            return 0
-        print(f"WRONG: a declared file over the budget was counted or advised: {noise}")
-        return 1
-    finally:
-        untrack(rel)
-        target.unlink(missing_ok=True)
-        if original is None:
-            attributes.unlink(missing_ok=True)
-        else:
-            attributes.write_bytes(original)
-
-
-def prove_record_dashes() -> int:
-    """A record over the budget born in this working tree is judged; one born before the rule arrived is left to history, so the rehearsal proves that half."""
-    decisions = ROOT / "docs/decisions"
-    rel = f"docs/decisions/{free_number(decisions, 900)}-planted-dashes.md"
-    target = ROOT / rel
-    target.write_text(f"# {rel[15:19]}. Planted dashes\n\nStatus: Accepted\nDate: 2026-01-01\n\n\u2014 \u2014 \u2014\n", encoding="utf-8")
-    try:
-        track(rel)
-        if any(f"{rel} carries 3 em dashes; the budget is {EM_DASH_BUDGET} per file" in p for p in run(ROOT)[0]):
-            return 0
-        print(f"WRONG: a record over the budget born now, {rel}, raised nothing")
-        return 1
-    finally:
-        untrack(rel)
-        target.unlink(missing_ok=True)
-
-
-def prove_inherited_record() -> int:
-    """A legal inherited record, in a registered inherited folder, passes.
-
-    A project built from this template carries the template's records in an inherited folder,
-    numbered and registered by one row, so a legal one must PASS. In such a project the folder
-    is full, the row exists, and the low numbers are taken, so the plant builds only what the
-    tree lacks, takes the lowest free number, and removes only what it built.
-    """
-    failures = 0
-    agents_path = ROOT / "AGENTS.md"
-    original_agents = agents_path.read_bytes()
-    inherited_dir = ROOT / "docs/inherited"
-    inherited_existed = inherited_dir.exists()
-    inherited_dir.mkdir(exist_ok=True)
-    taken = {p.name[:4] for p in inherited_dir.glob("*.md")}
-    free = next(f"{n:04d}" for n in range(1, 10000) if f"{n:04d}" not in taken)
-    inherited_rel = f"docs/inherited/{free}-planted-inherited.md"
-    inherited = ROOT / inherited_rel
-    inherited.write_text(
-        f"# {free}. Planted inherited\n\nStatus: Accepted\nDate: 2026-01-01\n\n"
-        "## Context\n\nx.\n\n## Decision\n\nx.\n\n## Consequences\n\nx.\n",
-        encoding="utf-8",
-    )
-    row = b"| [docs/inherited/](docs/inherited/) | Planted: the style's records, carried whole. |\n"
-    try:
-        track(inherited_rel)
-        if "(docs/inherited/)" not in index_rows(original_agents.decode("utf-8")):
-            agents_path.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", row + b"| [docs/decisions/](docs/decisions/)", 1))
-        # The disposition check reads this plant as a record gained by a re-alignment, which its
-        # own proof plants a citing record for, and the alignment rule reads it as a file no
-        # alignment brought, which its own proof plants; here the plant proves the folder's legality alone.
-        inherited_problems = [p for p in run(ROOT)[0] if "cited by no record" not in p and DRIFTED not in p]
-        if any("inherited" in p for p in inherited_problems):
-            failures += 1
-            print(f"WRONG: a legal inherited record raised {[p for p in inherited_problems if 'inherited' in p][:2]}")
-    finally:
-        agents_path.write_bytes(original_agents)
-        untrack(inherited_rel)
-        inherited.unlink()
-        if not inherited_existed:
-            inherited_dir.rmdir()
-    return failures
 
 
 # Rows the invariants proof inserts below the ledger's header, each with the finding its own line must raise;
@@ -4073,58 +4360,31 @@ INVARIANT_PLANTS = [
     ("| Planted claim held by review. | review | review |", None),
     ('| Planted legal claim with a needle. | `AGENTS.md` "Documentation index" | listed cases |', None),
     ("| Planted legal claim held by a whole file. | `AGENTS.md` | listed cases |", None),
+    ("| Planted claim with an empty holder. | `` | listed cases |", "a holder is a tracked path in backticks"),
+    ('| Planted claim with an empty needle. | `AGENTS.md` "" | listed cases |', "a holder is a tracked path in backticks"),
+    ("| Planted legal claim that cannot be otherwise. | `AGENTS.md` | impossible |", None),
+    ("| Planted legal claim held by generated cases. | `AGENTS.md` | generated cases |", None),
+    ("| Planted legal claim that is advised. | `AGENTS.md` | advised |", None),
 ]
-
-
-def prove_invariant_plants() -> int:
-    """Each malformed or unbound row raises its finding at its own line, a legal row raises none, the review row is advised, a ledger without its header is reported, and the bytes come back."""
-    ledger = ROOT / "docs/INVARIANTS.md"
-    if not ledger.exists():
-        print("invariant plants skipped: no docs/INVARIANTS.md in this tree")
-        return 0
-    original = ledger.read_bytes()
-    lines = original.decode("utf-8").replace("\r\n", "\n").split("\n")
-    separator = lines.index(INVARIANTS_HEADER) + 1
-    planted = [row for row, _ in INVARIANT_PLANTS]
-    ledger.write_bytes("\n".join(lines[: separator + 1] + planted + lines[separator + 1 :]).encode("utf-8"))
-    failures = 0
-    try:
-        problems, advice = run(ROOT)
-        for offset, (row, needle) in enumerate(INVARIANT_PLANTS):
-            where = f"docs/INVARIANTS.md:{separator + 2 + offset}:"
-            if needle is not None:
-                if not any(needle in p for p in problems if p.startswith(where)):
-                    failures += 1
-                    print(f"WRONG: invariant plant {row!r} did not raise {needle!r}")
-            elif any(p.startswith(where) for p in problems):
-                failures += 1
-                print(f"WRONG: the legal invariant row {row!r} was reported")
-        if not any("held by review alone" in a for a in advice):
-            failures += 1
-            print("WRONG: the review row was not advised")
-        ledger.write_bytes("\n".join(line for line in lines if line != INVARIANTS_HEADER).encode("utf-8"))
-        failures += expect_finding(run(ROOT)[0], f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}", "a ledger without its header")
-    finally:
-        ledger.write_bytes(original)
-    return failures
 
 
 # The proof's repository keeps its project in a folder, as a seat is kept in its family's, so the workflows read
 # are the ones at the repository's top and never the project's own. Each folder under its arrows folder is an
-# arrow, a project kept inside that project. The workflows name five of them in the ways a step can and brush
-# past the rest.
-WORKFLOW_NAMED = ("below", "by-cd", "by-key", "quoted", "under-longer")
-WORKFLOW_UNNAMED = ("after-code", "at-start", "dotted", "dotted-before", "hyphened", "in-comment", "in-own-folder", "in-text", "longer", "prefixed", "v1.2", "word")
+# arrow, a project kept inside that project. The workflows name six of them in the ways a step can and brush
+# past the rest, one of which only a file in a folder named like a workflow names.
+WORKFLOW_NAMED = ("below", "by-cd", "by-hash", "by-key", "quoted", "under-longer")
+WORKFLOW_UNNAMED = ("after-code", "at-start", "dotted", "dotted-before", "hyphened", "in-comment", "in-folder", "in-own-folder", "in-text", "longer", "prefixed", "v1.2", "word")
 
 
 def workflow_plants(prefix: str) -> dict[str, str]:
-    """The proof's files at the repository's top, two workflows and a file beside them that is none, and the project's own workflow, which runs nowhere."""
+    """The proof's files at the repository's top, two workflows, a file beside them that is none and a folder named like one, and the project's own workflow, which runs nowhere."""
     first = (
         "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
         f"        working-directory: {prefix}by-key\n    steps:\n"
         f"      - run: cd {prefix}by-cd && make\n"
         f"      - run: make -C Seat/{prefix}under-longer\n"
         f"      - run: cat {prefix}below/notes.txt\n"
+        f"      - run: echo site#{prefix}by-hash\n"
         f"      - run: make # {prefix}after-code\n"
         f"      # {prefix}in-comment has no steps yet\n"
         f"# {prefix}at-start has none either\n"
@@ -4134,6 +4394,7 @@ def workflow_plants(prefix: str) -> dict[str, str]:
         ".github/workflows/ci.yml": first,
         ".github/workflows/more.yaml": f'on: push\njobs:\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd "{prefix}quoted" && make\n',
         ".github/workflows/notes.txt": f"{prefix}in-text\n",
+        ".github/workflows/folder.yml/kept.txt": f"{prefix}in-folder\n",
         "seat/.github/workflows/ci.yml": f"on: push\njobs:\n  own:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cd {prefix}in-own-folder && make\n",
     }
 
@@ -4162,128 +4423,109 @@ def prove_workflow_names() -> int:
     return broken(f"of the projects kept in the proof's repository the audit named {named or done.stderr.strip()[-200:]} as ones no workflow names, where {sorted(WORKFLOW_UNNAMED)} are")
 
 
-def prove_upstream_plants() -> int:
-    """A legal UPSTREAM.md passes and each rule of its schema fires.
+# The upstream file every variant below is cut from, and the four parts of a well-formed entry.
+UPSTREAM_HEAD = "# Upstream\n\nAligned to Planted at 0123456789ab.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\n"
+UPSTREAM_PARTS_TEXT = (
+    "**What it is.** x.\n\n**How the work surfaced it.** x.\n\n"
+    "**Why it is believed better.** x.\n\n**Records checked.** None.\n"
+)
 
-    A project built from this template carries an UPSTREAM.md of the same kind as STATE.md, so a
-    legal one must PASS and each rule of its schema must fire. The project's own file and row
-    are kept and written back, because the plant borrows the path rather than owning it.
-    """
-    failures = 0
-    agents_path = ROOT / "AGENTS.md"
-    original_agents = agents_path.read_bytes()
-    upstream = ROOT / "docs/UPSTREAM.md"
-    original_upstream = upstream.read_bytes() if upstream.exists() else None
-    upstream_row = b"| [docs/UPSTREAM.md](docs/UPSTREAM.md) | Planted: what this project has for its style. |\n"
-    head_text = "# Upstream\n\nAligned to Planted at 0123456789ab.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\n"
-    today_stamp = datetime.now(UTC).date().isoformat()
-    parts = (
-        "**What it is.** x.\n\n**How the work surfaced it.** x.\n\n"
-        "**Why it is believed better.** x.\n\n**Records checked.** None.\n"
-    )
-    ticked = head_text.replace("at 0123456789ab.", "at `0123456789ab`.")
-    at_host = head_text.replace("at 0123456789ab.", "at the host's own commit.")
-    upstream_plants: list[tuple[str, str | None]] = [
-        (head_text + "Nothing open.\n", None),
+
+def upstream_variants() -> list[tuple[str, str | None]]:
+    """Each UPSTREAM.md plant and the finding it raises, None for one that must pass."""
+    day = datetime.now(UTC).date()
+    today = day.isoformat()
+    entry = f"### {today} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n"
+    elsewhere = entry.replace("Pin: 0123456789ab", "Pin: ba9876543210")
+    ticked = UPSTREAM_HEAD.replace("at 0123456789ab.", "at `0123456789ab`.")
+    at_host = UPSTREAM_HEAD.replace("at 0123456789ab.", "at the host's own commit.")
+    ninety, ninety_one = ((day - timedelta(days=days)).isoformat() for days in (90, 91))
+    whole = "0123456789ab" + "0" * 28
+    kindless = "\n\nPin: 0123456789ab\n\n" + UPSTREAM_PARTS_TEXT
+    return [
+        (UPSTREAM_HEAD + "Nothing open.\n", None),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT, None),
         ("# Upstream\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\nNothing open.\n", "no Aligned line"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
-        (head_text + "### 2026-01-01 Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, "past the 90-day horizon"),
-        (head_text + f"### {today_stamp} Planted entry\n\nPin: 0123456789ab\n\n" + parts, "no Kind line"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\n\n" + parts, "no Pin line"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: ba9876543210\n\n" + parts, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456f\n\n" + parts, "pinned at 0123456f while the file is aligned at 0123456789ab"),
-        (ticked + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: ba9876543210\n\n" + parts, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456\n\n" + parts, None),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789abcdef\n\n" + parts, None),
-        (ticked + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
-        (at_host + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, None),
-        (head_text + f"Nothing open.\n\n### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts, "beside open entries"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as https://example.invalid/private shows."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, in /home/someone/project/app."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, write to someone@example.invalid for the rest."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, write to someone@163.invalid for the rest."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as esbuild@0.28.1 and @tanstack/react-query@5.105.3 in the manifest show."), None),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.b in the lock shows."), None),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.beta2 in the lock shows."), None),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.rc-1 in the lock shows."), None),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, write to someone@example.zz for the rest."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, in C:\\Users\\someone\\project."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, in /Volumes/shared/project/app."), "an address, a URL, an email or an absolute path"),
-        (head_text + f"### {today_stamp} Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + parts.replace("**What it is.** x.", "**What it is.** x, in /media/someone/disk/project."), "an address, a URL, an email or an absolute path"),
+        ("# Upstream\n\nAligned to Planted at 0123456789ab.\n\nNo section.\n", "no ## Open section"),
+        (UPSTREAM_HEAD + "Nothing here.\n", "Open holds entries or the words Nothing open."),
+        (UPSTREAM_HEAD + "Nothing open.\n\n" + entry + UPSTREAM_PARTS_TEXT, "beside open entries"),
+        (UPSTREAM_HEAD + f"### {today} Planted entry\n\nPin: 0123456789ab\n\n" + UPSTREAM_PARTS_TEXT, "no Kind line"),
+        (UPSTREAM_HEAD + f"### {today} Planted entry\n\nKind: defect\n\n" + UPSTREAM_PARTS_TEXT, "no Pin line"),
+        (UPSTREAM_HEAD + elsewhere + UPSTREAM_PARTS_TEXT, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456f") + UPSTREAM_PARTS_TEXT, "pinned at 0123456f while the file is aligned at 0123456789ab"),
+        (ticked + elsewhere + UPSTREAM_PARTS_TEXT, "pinned at ba9876543210 while the file is aligned at 0123456789ab"),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456") + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456789abcdef") + UPSTREAM_PARTS_TEXT, None),
+        (ticked + entry + UPSTREAM_PARTS_TEXT, None),
+        (at_host + entry + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD + entry + "**What it is.** x.\n\n**Why it is believed better.** x.\n", "part **How the work surfaced it** missing"),
+        (UPSTREAM_HEAD + entry + "**What it is.** x.\n\n**How the work surfaced it.** x.\n\n**Records checked.** None.\n", "neither Why it is believed better"),
+        (UPSTREAM_HEAD + "### 2026-01-01 Planted entry\n\nKind: defect\nPin: 0123456789ab\n\n" + UPSTREAM_PARTS_TEXT, f"past the {HORIZON_DAYS}-day horizon"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, as https://example.invalid/private shows."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, in /home/someone/project/app."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, write to someone@example.invalid for the rest."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, write to someone@163.invalid for the rest."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, as esbuild@0.28.1 and @tanstack/react-query@5.105.3 in the manifest show."), None),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.b in the lock shows."), None),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.beta2 in the lock shows."), None),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, as some-tool@1.4.rc-1 in the lock shows."), None),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, write to someone@example.zz for the rest."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, in C:\\Users\\someone\\project."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, in /Volumes/shared/project/app."), "an address, a URL, an email or an absolute path"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.", "**What it is.** x, in /media/someone/disk/project."), "an address, a URL, an email or an absolute path"),
+        # The Kind line, the Pin line and the Aligned line at the edges of their shapes.
+        (UPSTREAM_HEAD + entry.replace("Kind: defect", "Kind: improvement") + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD + entry.replace("Kind: defect", "Kind: defective") + UPSTREAM_PARTS_TEXT, "no Kind line"),
+        (UPSTREAM_HEAD + entry.replace("Kind: defect", "Its Kind: defect") + UPSTREAM_PARTS_TEXT, "no Kind line"),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", f"Pin: {whole}") + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 012345") + UPSTREAM_PARTS_TEXT, "no Pin line"),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Pin: 0123456789ab or near it") + UPSTREAM_PARTS_TEXT, "no Pin line"),
+        (UPSTREAM_HEAD + entry.replace("Pin: 0123456789ab", "Its Pin: 0123456789ab") + UPSTREAM_PARTS_TEXT, "no Pin line"),
+        (UPSTREAM_HEAD.replace("at 0123456789ab.", "at 0123456.") + entry + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD.replace("at 0123456789ab.", f"at {whole}.") + entry + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD.replace("at 0123456789ab.", "at 0123456789ab") + entry + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD.replace("at 0123456789ab.", "at 012345.") + "Nothing open.\n", "no Aligned line"),
+        (UPSTREAM_HEAD.replace("at 0123456789ab.", "at 0123456789ab, or near it.") + "Nothing open.\n", "no Aligned line"),
+        (UPSTREAM_HEAD.replace("Aligned to Planted at", "It was Aligned to Planted at") + "Nothing open.\n", "no Aligned line"),
+        (UPSTREAM_HEAD.replace("Aligned to Planted at", "Aligned to  at") + "Nothing open.\n", "no Aligned line"),
+        # Each part an entry carries, and the second of the two reasons it may give.
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**What it is.** x.\n\n", ""), "part **What it is** missing"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**Records checked.** None.\n", ""), "part **Records checked** missing"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT.replace("**Why it is believed better.**", "**What was worked around.**"), None),
+        # Where an entry opens and where it ends: a heading quoted inside a line opens none, a heading with no words is
+        # none, an entry ends where the next opens, and the section runs to the file's end whatever a line in it names.
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT + f"\nA line that quotes ### {today} Planted quote in its middle.\n", None),
+        (UPSTREAM_HEAD + f"### {today} " + kindless.replace("\n\nPin", "\n\nKind: defect\nPin"), "Open holds entries or the words Nothing open."),
+        (UPSTREAM_HEAD + f"### {today} Planted first" + kindless + "\n" + entry + UPSTREAM_PARTS_TEXT, "Planted first: no Kind line"),
+        (UPSTREAM_HEAD + entry + UPSTREAM_PARTS_TEXT + "\nThe section ## Open is named in this line.\n\n" + f"### {today} Planted last" + kindless, "Planted last: no Kind line"),
+        # The horizon's own day and the day after it.
+        (UPSTREAM_HEAD + entry.replace(today, ninety) + UPSTREAM_PARTS_TEXT, None),
+        (UPSTREAM_HEAD + entry.replace(today, ninety_one) + UPSTREAM_PARTS_TEXT, "past the 90-day horizon"),
     ]
-    try:
-        if "(docs/UPSTREAM.md)" not in index_rows(original_agents.decode("utf-8")):
-            agents_path.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", upstream_row + b"| [docs/decisions/](docs/decisions/)", 1))
-        for upstream_text, upstream_expect in upstream_plants:
-            upstream.write_text(upstream_text, encoding="utf-8")
-            upstream_problems, _ = run(ROOT)
-            hits = [p for p in upstream_problems if "UPSTREAM" in p]
-            if upstream_expect is None and hits:
-                failures += 1
-                print(f"WRONG: a legal UPSTREAM.md raised {hits[:2]}")
-            if upstream_expect is not None and not any(upstream_expect in p for p in hits):
-                failures += 1
-                print(f"WRONG: an UPSTREAM.md plant did not raise {upstream_expect!r}")
-    finally:
-        agents_path.write_bytes(original_agents)
-        if original_upstream is None:
-            upstream.unlink(missing_ok=True)
-        else:
-            upstream.write_bytes(original_upstream)
-    return failures
 
 
-def prove_figure_pair() -> int:
-    """Two claims quoting one figure at one pin with different values are reported."""
+def prove_upstream_points() -> int:
+    """Each variant of the upstream file, read without a run from a desk of the proof's own making, raises its finding, each legal one raises nothing, and a desk with no upstream file is held to none."""
+    began = datetime.now(UTC).date()
     failures = 0
-    pair = [
-        ("docs/claims/0094-planted-figure-a.md", "0094", "5.000"),
-        ("docs/claims/0093-planted-figure-b.md", "0093", "6.000"),
-    ]
-    written = []
-    try:
-        for rel, num, value in pair:
-            target = ROOT / rel
-            target.write_text(
-                f"# {num}. Planted figure\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n"
-                f"## Evidence\n\nrun at arrows/planted at 0123456789ab.\n\nfigure drift: {value}\n\n## Threats\n\n- None named.\n",
-                encoding="utf-8",
-            )
-            written.append(target)
-        figure_problems, _ = run(ROOT)
-        if not any("two records quote different values" in p for p in figure_problems):
-            failures += 1
-            print("WRONG: two claims quoting different values for one figure at one pin raised nothing")
-    finally:
-        for target in written:
-            target.unlink()
-    return failures
-
-
-def prove_citation_plant() -> int:
-    """A record cited without its title is reported, and the same citation with the title passes."""
-    claim = ROOT / "docs/claims/0089-planted-cited.md"
-    cited = ROOT / "docs/PLANTED.md"
-    claim.write_text(
-        "# 0089. Planted cited claim\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n"
-        "## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-        encoding="utf-8",
-    )
-    failures = 0
-    try:
-        cited.write_text("# Planted\n\nSee [claim 0089](claims/0089-planted-cited.md) in passing.\n", encoding="utf-8")
-        problems, _ = run(ROOT)
-        if not any("cites 0089 without its title" in p for p in problems):
-            failures += 1
-            print("WRONG: a claim cited without its title raised nothing")
-        cited.write_text("# Planted\n\nSee [claim 0089, Planted cited claim](claims/0089-planted-cited.md) in passing.\n", encoding="utf-8")
-        titled, _ = run(ROOT)
-        if any("without its title" in p for p in titled):
-            failures += 1
-            print("WRONG: a citation carrying the claim's title was reported as bare")
-    finally:
-        cited.unlink(missing_ok=True)
-        claim.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        desk = Path(scratch)
+        (desk / "docs").mkdir()
+        alone: list[str] = []
+        check_upstream(alone, desk)
+        if alone:
+            failures += broken(f"a tree with no upstream file was held to one: {alone[:2]}")
+        for text, needle in upstream_variants():
+            (desk / "docs/UPSTREAM.md").write_text(text, encoding="utf-8")
+            problems: list[str] = []
+            check_upstream(problems, desk)
+            if needle is None and problems:
+                failures += broken(f"a legal upstream file raised {problems[:2]}")
+            if needle is not None and not any(needle in problem for problem in problems):
+                failures += broken(f"an upstream file that was to raise {needle!r} raised {problems[:2] or 'nothing'}")
+    if datetime.now(UTC).date() != began:
+        # The day turned while the proof ran, so an entry planted on the horizon's own day is a day off; the proof starts over.
+        return prove_upstream_points()
     return failures
 
 
@@ -4350,92 +4592,7 @@ def prove_key_form() -> int:
             if found != (["docs/BIBLIOGRAPHY.md:5"] if named else []):
                 failures += 1
                 print(f"WRONG: {name} in the bibliography was {'named at ' + ', '.join(found) if found else 'passed'}")
-    return failures + prove_key_form_wiring() + prove_key_form_arrival()
-
-
-def prove_key_form_wiring() -> int:
-    """A whole run names a key outside the form in a claim written now, so the check is one the audit runs."""
-    claim = ROOT / "docs/claims" / f"{free_number(ROOT / 'docs/claims', 900)}-planted-key-form.md"
-    claim.write_text(
-        f"# {claim.name[:4]}. Planted key form\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt cites [planted9999word] here.\n\n"
-        "## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-        encoding="utf-8",
-    )
-    try:
-        return expect_finding(run(ROOT)[0], f"docs/claims/{claim.name}: [planted9999word] reads as a key", "a key outside the form in a claim written now")
-    finally:
-        claim.unlink(missing_ok=True)
-
-
-def prove_key_form_arrival() -> int:
-    """A living document in history is held to the form whatever its age, and a record born before the rule arrived is passed over, since it admits no edit; a tree with no such record says so."""
-    arrival = first_commit(KEY_FORM_SCOPE, "scripts/audit_inquiry.py")
-    added = added_commits("docs")
-    living = next(rel for rel in living_documents(ROOT) if rel in added)
-    failures = expect_key_form(living, True, "a living document in history was not held to the key form")
-    older = [rel for rel in sorted(added) if rel.startswith("docs/decisions/") and (ROOT / rel).is_file() and not bound_from_arrival(added[rel], arrival)]
-    if not older:
-        print("key form arrival case skipped: no record in this tree is older than the rule")
-        return failures
-    return failures + expect_key_form(older[0], False, "a record older than the rule was held to the key form")
-
-
-def expect_key_form(rel: str, named: bool, wrong: str) -> int:
-    """Zero when text outside the form, appended to one tracked document for one reading, is named or passed over as wanted; the bytes come back."""
-    target = ROOT / rel
-    original = target.read_bytes()
-    try:
-        target.write_bytes(original + b"\nIt cites [planted9999word] here.\n")
-        problems: list[str] = []
-        check_key_form(problems, ROOT)
-    finally:
-        target.write_bytes(original)
-    if named == any(f"{rel}: [planted9999word] reads as a key" in p for p in problems):
-        return 0
-    print(f"WRONG: {wrong}, in {rel}")
-    return 1
-
-
-def prove_dense_plant() -> int:
-    """A prose paragraph naming eight references is advised, and the same eight names as a list are not."""
-    names = [f"`planted_{n}`" for n in range(DENSE_PARAGRAPH)]
-    planted = ROOT / "docs/PLANTED.md"
-    failures = 0
-    # The tree may carry dense paragraphs of its own, so the plant is judged by what it adds.
-    before = len(run(ROOT)[1])
-    try:
-        planted.write_text(f"# Planted\n\nThe planted paragraph names {', '.join(names)} in one breath.\n", encoding="utf-8")
-        added = [a for a in run(ROOT)[1] if f"names {DENSE_PARAGRAPH} references" in a and "docs/PLANTED.md" in a]
-        if len(run(ROOT)[1]) != before + 1 or not added:
-            failures += 1
-            print("WRONG: a prose paragraph naming eight references raised no advice of its own")
-        planted.write_text("# Planted\n\n" + "".join(f"- {name}\n" for name in names), encoding="utf-8")
-        if len(run(ROOT)[1]) != before:
-            failures += 1
-            print("WRONG: a list of eight names was advised as a dense paragraph")
-    finally:
-        planted.unlink(missing_ok=True)
     return failures
-
-
-def prove_duplicate_numbers() -> int:
-    """Two records sharing one number in a folder are reported, naming both."""
-    twins = [ROOT / "docs/claims/0090-planted-twin-a.md", ROOT / "docs/claims/0090-planted-twin-b.md"]
-    try:
-        for twin in twins:
-            twin.write_text(
-                f"# 0090. {twin.stem[5:]}\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nx.\n\n"
-                "## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n",
-                encoding="utf-8",
-            )
-        twin_problems, _ = run(ROOT)
-        if not any("share the number 0090" in p for p in twin_problems):
-            print("WRONG: two claims sharing the number 0090 raised nothing")
-            return 1
-    finally:
-        for twin in twins:
-            twin.unlink(missing_ok=True)
-    return 0
 
 
 def landed_records(folder: str) -> list[Path]:
@@ -4467,104 +4624,6 @@ def record_with_bullet() -> tuple[Path, str] | None:
     return None
 
 
-def prove_immutability() -> int:
-    """A body edit to an accepted record fails and a Status flip alone passes.
-
-    Immutability is a fact about a record's history, so this is the one plant that cannot
-    build its subject; it selects the lowest-numbered accepted record of the project's own
-    that the last commit holds, by those properties and never by a number written here,
-    because a project that kept its numbers after the inherited ones has no 0001.
-    """
-    record = accepted_record()
-    if record is None:
-        print("immutability plants skipped: the last commit holds no accepted record of this project's own to plant on")
-        return 0
-    failures = 0
-    original = record.read_bytes()
-    try:
-        record.write_bytes(original + b"\nplanted body edit\n")
-        edited_problems, _ = run(ROOT)
-        if not any("edited beyond its Status line" in p for p in edited_problems):
-            failures += 1
-            print(f"WRONG: a body edit to {record.name} raised nothing")
-        record.write_bytes(original.replace(b"Status: Accepted", b"Status: Superseded by 0099", 1))
-        flipped_problems, _ = run(ROOT)
-        if any("edited beyond its Status line" in p for p in flipped_problems):
-            failures += 1
-            print(f"WRONG: a Status flip on {record.name} was reported as an illegal edit")
-    finally:
-        record.write_bytes(original)
-    return failures
-
-
-def prove_bullet_edit() -> int:
-    """One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header."""
-    found = record_with_bullet()
-    if found is None:
-        print("bullet edit plant skipped: the last commit holds no accepted record of this project's own that carries a list line")
-        return 0
-    record, bullet = found
-    original = record.read_bytes()
-    try:
-        record.write_bytes(original.replace(bullet.encode(), f"{bullet} planted".encode(), 1))
-        if any("edited beyond its Status line" in p for p in run(ROOT)[0]):
-            return 0
-        print(f"WRONG: a bullet edit to {record.name} raised nothing")
-        return 1
-    finally:
-        record.write_bytes(original)
-
-
-def prove_ignored_path() -> int:
-    """A living document naming an ignored path under a folder that exists on this machine raises nothing."""
-    agents = ROOT / "AGENTS.md"
-    settings = ROOT / ".claude"
-    created = not settings.exists()
-    if created:
-        settings.mkdir()
-    original = agents.read_bytes()
-    try:
-        agents.write_bytes(original + b"\nNames `.claude/worktrees/` in passing.\n")
-        if any("`.claude/worktrees/`" in p for p in run(ROOT)[0]):
-            print("WRONG: an ignored path under a folder that exists on this machine was reported as one that does not exist")
-            return 1
-        return 0
-    finally:
-        agents.write_bytes(original)
-        if created:
-            settings.rmdir()
-
-
-def prove_returned_ignore() -> int:
-    """With the ignore file carrying carriage returns and a blank line, a folder the tree lacks is still reported where a living document names it with its slash and where a claim records it, a folder and a file that file covers are still left alone, and the two folders are told apart when git is asked in one call; every file comes back."""
-    agents, ignore, claims = ROOT / "AGENTS.md", ROOT / ".gitignore", ROOT / "docs/claims"
-    if not agents.exists() or not ignore.exists():
-        print("returned ignore plant skipped: no AGENTS.md or no .gitignore in this tree")
-        return 0
-    number = free_number(claims, 930)
-    claim = claims / f"{number}-planted-returned.md"
-    original, kept = agents.read_bytes(), ignore.read_bytes()
-    planted = kept.decode("utf-8").replace("\r\n", "\n").rstrip("\n") + "\n\n# Planted\ndocs/planted-covered/\ndocs/planted-covered.json\n\n"
-    try:
-        ignore.write_bytes(planted.replace("\n", "\r\n").encode("utf-8"))
-        agents.write_bytes(original + b"\nNames `docs/planted-ghost/`, `docs/planted-covered/` and `docs/planted-covered.json` in passing.\n")
-        claim.write_text(ADVISORY_BODY.format(num=number, status="Supported", evidence="Recorded: one paid run, preserved as `docs/planted-ghost-runs/`."), encoding="utf-8")
-        problems = run(ROOT)[0]
-        failures = expect_finding(problems, "names `docs/planted-ghost/`, which does not exist", "a folder the tree lacks, named under an ignore file with carriage returns")
-        failures += expect_finding(problems, "recorded evidence names `docs/planted-ghost-runs/`, which the tree does not hold", "a folder the tree lacks, recorded under an ignore file with carriage returns")
-        if any("planted-covered" in p for p in problems):
-            failures += 1
-            print("WRONG: a path the ignore file covers was reported under an ignore file with carriage returns")
-        if ignored_many(["docs/planted-covered/", "docs/planted-ghost/"], ROOT) != {"docs/planted-covered/"}:
-            failures += 1
-            print("WRONG: asked in one call under an ignore file with carriage returns, a folder that file covers and a folder the tree lacks were not told apart")
-        return failures
-    finally:
-        ignore.write_bytes(kept)
-        agents.write_bytes(original)
-        claim.unlink(missing_ok=True)
-
-
 def prove_edition_halves() -> int:
     """The editions document, carried into a tree that holds the overlay alone and into one that holds the withheld list alone, names no path either tree lacks, while a path planted into it that both lack is reported."""
     document = ROOT / "docs/EDITIONS.md"
@@ -4590,61 +4649,6 @@ def prove_edition_halves() -> int:
     return failures
 
 
-def prove_manifest_edit() -> int:
-    """An edit to an arrow manifest's own words passes, because a manifest is a living document and never a record."""
-    manifests = sorted((ROOT / "docs/arrows").glob("*.md")) if (ROOT / "docs/arrows").exists() else []
-    if not manifests:
-        print("manifest edit plant skipped: no arrow manifest in this tree")
-        return 0
-    manifest = manifests[0]
-    original = manifest.read_bytes()
-    try:
-        first, _, rest = original.decode("utf-8").partition("\n")
-        manifest.write_bytes(f"{first} planted\n{rest}".encode())
-        problems, _ = run(ROOT)
-        if any(f"docs/arrows/{manifest.name}: edited beyond its Status line" in p for p in problems):
-            print(f"WRONG: an edit to the manifest {manifest.name} was reported as an illegal edit to a record")
-            return 1
-    finally:
-        manifest.write_bytes(original)
-    return 0
-
-
-def state_variants() -> list[tuple[str, str, str]]:
-    """Each STATE.md plant made through a whole run, as a replacement pair and the finding it raises."""
-    six = "".join(f"- Planted in-flight work {n} ({datetime.now(UTC).date().isoformat()})\n" for n in range(6))
-    return [
-        ("## Next", "## Queue", "not the four the schema fixes"),
-        ("## Blocked\n", "## Blocked\n\n- Planted stale blocked work (2025-01-01)\n", f"against the {HORIZON_DAYS}-day horizon of Blocked"),
-        ("## Now\n", "## Now\n\n" + six, f"entries against the cap of {NOW_CAP}"),
-    ]
-
-
-def prove_state_plants() -> int:
-    """The state file's checks fire through a whole run on the tree's own file, and the file comes back."""
-    state = ROOT / "STATE.md"
-    if not state.exists():
-        print("STATE plants skipped: no STATE.md in this tree")
-        return 0
-    failures = 0
-    original = state.read_bytes()
-    text = original.decode("utf-8").replace("\r\n", "\n")
-    for old, new, needle in state_variants():
-        if old not in text:
-            print(f"WRONG: STATE.md lacks {old!r}, so its plant cannot be placed")
-            failures += 1
-            continue
-        state.write_bytes(text.replace(old, new, 1).encode("utf-8"))
-        try:
-            problems, _ = run(ROOT)
-        finally:
-            state.write_bytes(original)
-        if not any(needle in p for p in problems):
-            print(f"WRONG: the STATE plant {needle!r} did not raise it")
-            failures += 1
-    return failures
-
-
 # A legal state file, every section holding its empty line, that the point plants are cut from.
 STATE_CANON = "# Project State\n\n## Now\n\n- Nothing in flight.\n\n## Next\n\n- Nothing queued.\n\n## Deferred\n\n- Nothing deferred.\n\n## Blocked\n\n- Nothing blocked.\n"
 
@@ -4653,6 +4657,9 @@ def state_point_plants(today: date) -> list[tuple[str, str, str | None]]:
     """Each point of the STATE schema as a file cut from a legal one, named, with the finding it raises or None where it must raise none."""
     stamp = f"({today.isoformat()})"
     ago = {days: f"({(today - timedelta(days=days)).isoformat()})" for days in (NOW_HORIZON_DAYS, 60, HORIZON_DAYS)}
+    # The law's own numbers, written out, since a plant cut with the audit's constant follows it wherever it goes.
+    past = {days: f"({(today - timedelta(days=days)).isoformat()})" for days in (31, 91)}
+    six = "".join(f"- Planted in-flight work {n} {stamp}\n" for n in range(6))
     five = "".join(f"- Planted in-flight work {n} {stamp}\n" for n in range(NOW_CAP))
     canon = STATE_CANON
     sections = "not the four the schema fixes"
@@ -4660,7 +4667,13 @@ def state_point_plants(today: date) -> list[tuple[str, str, str | None]]:
     return [
         ("a fifth section", canon + f"\n## Done\n\n- Planted finished work {stamp}\n", sections),
         ("two sections swapped", canon.replace("## Next", "## Swapped").replace("## Deferred", "## Next").replace("## Swapped", "## Deferred"), sections),
-        ("a paragraph above the sections", canon.replace("## Now\n", "Planted narration of finished work.\n\n## Now\n"), "stands above the sections"),
+        ("a paragraph above the sections", canon.replace("## Now\n", "Planted narration of finished work.\n\n## Now\n"), "STATE.md:3: stands above the sections"),
+        ("a paragraph where the title stands", canon.replace(canon.split("\n", 1)[0] + "\n", "Planted narration where the title stands.\n"), "STATE.md:1: stands above the sections"),
+        ("a heading with no name", canon + "\n## \n\n- Planted work under no name\n", sections),
+        ("a section's name inside an entry", canon.replace("- Nothing queued.\n", f"- Planted work that waits on the ## Next section {stamp}\n"), None),
+        ("six in Now, counted", canon.replace("- Nothing in flight.\n", six), "Now holds 6 entries against the cap of 5"),
+        ("an entry in Now a day past thirty", canon.replace("- Nothing in flight.\n", f"- Planted work a day past its horizon {past[31]}\n"), "31 days ago against the 30-day horizon of Now"),
+        ("an entry in Next a day past ninety", canon.replace("- Nothing queued.\n", f"- Planted queued work a day past its horizon {past[91]}\n"), "91 days ago against the 90-day horizon of Next"),
         ("a second title", canon.replace("## Now\n", "# A planted second title\n\n## Now\n"), "stands above the sections"),
         ("a paragraph inside a section", canon.replace("- Nothing in flight.\n", "A planted paragraph inside a section.\n"), "is not an entry"),
         ("an undated entry", canon.replace("- Nothing queued.\n", "- Planted undated work\n"), undated),
@@ -4680,6 +4693,7 @@ def state_point_plants(today: date) -> list[tuple[str, str, str | None]]:
             None,
         ),
         ("an older date inside an entry", canon.replace("- Nothing queued.\n", f"- Planted work first seen (2025-01-01), verified again {stamp}\n"), None),
+        ("a date pressed against the entry's words", canon.replace("- Nothing queued.\n", f"- Planted work{stamp}\n"), None),
     ]
 
 
@@ -4717,6 +4731,7 @@ def fixture_git(root: Path, *args: str, day: date | None = None) -> None:
 AGED_NEXT = ("- Nothing queued.", "- Planted queued work that stands")
 AGED_DEFERRED = ("- Nothing deferred.", "- Planted deferred work a day short")
 AGED_NOW = ("- Nothing in flight.", "- Planted in-flight work that stands")
+AGED_BLOCKED = ("- Nothing blocked.", "- Planted blocked work that no commit holds")
 AUDIT_HOME = "scripts/audit_inquiry.py"
 
 
@@ -4728,12 +4743,13 @@ def aged_state(day: date, entries: tuple[tuple[str, str], ...]) -> bytes:
     return text.encode("utf-8")
 
 
-def aged_findings(commits: list[tuple[int, bool, tuple[tuple[str, str], ...]]], today: date) -> list[str]:
+def aged_findings(commits: list[tuple[int, bool, tuple[tuple[str, str], ...]]], today: date, fresh: tuple[tuple[str, str], ...] = ()) -> list[str]:
     """What a copy of this audit names as standing too long in a repository of the proof's own making.
 
     Each commit is dated that many days before today and brings the entries given, with the audit
     where it says so, and the entries are dated today on disk, the way an entry is kept alive
-    without a change of text. No plant can give this tree's own history an old entry.
+    without a change of text, beside the fresh ones, which stand on disk and in no commit. No plant
+    can give this tree's own history an old entry.
     """
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
@@ -4747,27 +4763,34 @@ def aged_findings(commits: list[tuple[int, bool, tuple[tuple[str, str], ...]]], 
             (root / "STATE.md").write_bytes(aged_state(day, entries))
             fixture_git(root, "add", "-A")
             fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture", day=day)
-        (root / "STATE.md").write_bytes(aged_state(today, commits[-1][2]))
+        (root / "STATE.md").write_bytes(aged_state(today, (*commits[-1][2], *fresh)))
+        if not (root / AUDIT_HOME).exists():
+            # No commit brought the audit, so it stands on disk alone, as in a project the rule has reached in no commit.
+            (root / AUDIT_HOME).parent.mkdir(exist_ok=True)
+            (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
         done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     return [line for line in done.stdout.splitlines() if "has stood unchanged" in line]
 
 
 def prove_queue_firing() -> int:
-    """A queued entry a day past two horizons is named, while a deferred one a day short and one in flight are not, and an entry older than the rule is counted from the rule's arrival."""
+    """A queued entry a day past two horizons is named, while a deferred one a day short, one in flight and a blocked one that stands on disk and in no commit are not, an entry older than the rule is counted from the rule's arrival, and none is counted in a project the rule has reached in no commit."""
     today = datetime.now(UTC).date()
     two = HORIZON_DAYS * 2
-    stood = aged_findings([(two * 2, True, ()), (two + 1, False, (AGED_NEXT, AGED_NOW)), (two, False, (AGED_NEXT, AGED_NOW, AGED_DEFERRED))], today)
+    stood = aged_findings([(two * 2, True, ()), (two + 1, False, (AGED_NEXT, AGED_NOW)), (two, False, (AGED_NEXT, AGED_NOW, AGED_DEFERRED))], today, fresh=(AGED_BLOCKED,))
     younger = aged_findings([(two * 2, False, (AGED_NEXT,)), (HORIZON_DAYS // 3, True, (AGED_NEXT,))], today)
+    unruled = aged_findings([(two * 2, False, (AGED_NEXT,))], today)
     if datetime.now(UTC).date() != today:
         # The day turned while the proof ran, so every age it planted is a day off; the proof starts over.
         return prove_queue_firing()
     failures = 0
     if len(stood) != 1 or f"in Next for {two + 1} days" not in stood[0]:
         failures += 1
-        print(f"WRONG: of a queued entry a day past two horizons, a deferred one a day short and one in flight, the audit named {stood or 'none'}")
+        print(f"WRONG: of a queued entry a day past two horizons, a deferred one a day short, one in flight and a blocked one that no commit holds, the audit named {stood or 'none'}")
     if younger:
         failures += 1
         print(f"WRONG: an entry older than the rule was counted from its own first day and named: {younger}")
+    if unruled:
+        failures += broken(f"an entry was counted in a project the rule has reached in no commit, and named: {unruled}")
     return failures
 
 
@@ -4787,21 +4810,6 @@ def prove_folder_named_as_file() -> int:
     failures = sum(expect_finding(done.stdout.splitlines(), f"{rel}/: is a folder named like a markdown file", "a folder named like a markdown file") for rel in planted)
     if done.returncode != 1 or "Traceback" in done.stderr or "2 problem(s)" not in done.stdout:
         failures += broken(f"over two folders named like markdown files the audit ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
-    return failures
-
-
-def prove_red_exit() -> int:
-    """A copy of this audit over a folder that holds nothing else names what the folder lacks and ends with a failing status, which is all a workflow reads of a run."""
-    with tempfile.TemporaryDirectory() as scratch:
-        root = Path(scratch)
-        (root / AUDIT_HOME).parent.mkdir(parents=True)
-        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
-        # The interpreter is this one and the script is this file's own copy.
-        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    failures = expect_finding(done.stdout.splitlines(), "AGENTS.md: missing living document", "a folder that holds no guide")
-    failures += expect_finding(done.stdout.splitlines(), "check_state did not run: STATE.md is absent from this tree", "a folder that holds no state file")
-    if done.returncode != 1 or "Traceback" in done.stderr or "problem(s)." not in done.stdout:
-        failures += broken(f"over a folder that holds nothing but the audit, the run ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
     return failures
 
 
@@ -4844,6 +4852,23 @@ def prove_plain_locale() -> int:
 ALIGNED_AT, ELSEWHERE = "0123456789ab", "ba9876543210"
 ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n"
 POSTPONING = f"- Re-alignment past `{ALIGNED_AT}` is postponed, because the planted freeze holds"
+# A commit one project's upstream file names on disk alone, and a guide with four more rows marked frozen: one with
+# its words straight after the bar, which is frozen, one that opens past the margin, one whose link has no words
+# and one whose link has no path, which are no rows of the form.
+UNCOMMITTED_AT = "abcdef012345"
+EDGED_GUIDE = (
+    ALIGNED_GUIDE
+    + "| [docs/TIGHT.md](docs/TIGHT.md) |Frozen; do not edit. |\n"
+    + "  | [docs/INDENTED.md](docs/INDENTED.md) | Indented. Frozen; do not edit. |\n"
+    + "| [](docs/WORDLESS.md) | Wordless. Frozen; do not edit. |\n"
+    + "| [gone]() | Gone. Frozen; do not edit. |\n"
+)
+# What a copy of this audit is asked of a second tree: the rules for an upstream file, with that tree handed to them.
+SECOND_TREE = (
+    "import sys\nfrom pathlib import Path\n\nsys.path.insert(0, \"scripts\")\nimport audit_inquiry\n\n"
+    "found: list[str] = []\naudit_inquiry.check_upstream(found, Path(sys.argv[1]))\naudit_inquiry.check_upstream_kept(found, Path(sys.argv[1]))\n"
+    "print(\"\\n\".join(found))\n"
+)
 
 
 def aligned_project(at: str = f"at `{ALIGNED_AT}`", recorded: str = ALIGNED_AT, deferred: str = "") -> dict[str, bytes]:
@@ -4875,8 +4900,15 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
         "late": aligned_project() | {AUDIT_HOME: b"# The audit arrives with the third commit.\n"},
         "unruled": aligned_project() | {AUDIT_HOME: unruled},
         "arrow": aligned_project(at="at the host's own commit"),
+        # A project a day past the horizon that keeps no state file, so nothing can postpone its re-alignment.
+        "stateless": {name: data for name, data in aligned_project().items() if name != "STATE.md"},
     }
     second = {"fresh": aligned_project(), "unrecorded": aligned_project(recorded=ELSEWHERE), "drifted": aligned_project(), "carried": aligned_project(), "noted": aligned_project()}
+    # One project's guide marks four more rows frozen, each at an edge of a row's shape, and one project's upstream
+    # file names on disk a commit that no commit of its history has brought to that line.
+    edges = {f"docs/{name}.md": f"# {name.capitalize()}\n\nA planted line.\n".encode() for name in ("TIGHT", "INDENTED", "WORDLESS")}
+    second["edged"] = aligned_project() | edges | {"AGENTS.md": EDGED_GUIDE.encode()}
+    second["uncommitted"] = aligned_project()
     # One project's state file still postpones a re-alignment past a commit the project is no longer aligned to.
     second["answered"] = aligned_project(deferred=f"{POSTPONING.replace(ALIGNED_AT, ELSEWHERE)} ({today.isoformat()})\n")
     entry = f"### {today.isoformat()} A planted repair\n\nKind: defect\nPin: {ALIGNED_AT}\n\nThe repair stands in `docs/RULES.md` until the template lands it.\n"
@@ -4887,6 +4919,7 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
         "moved": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"], "docs/decisions/0002-planted-re-alignment.md": moved["docs/decisions/0001-planted-alignment.md"]},
         "late": {AUDIT_HOME: Path(__file__).read_bytes()},
         "arrow": {"docs/RULES.md": changed},
+        "edged": {name: data + b"A planted line more.\n" for name, data in edges.items()},
         "carried": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"Nothing open.\n", entry.encode())},
         # The changed file is named above the open entries, where the word carries nothing.
         "noted": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"a lead, not a verdict.\n", b"a lead, not a verdict, and `docs/RULES.md` is named here, above the open entries.\n")},
@@ -4899,14 +4932,32 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
             AUDIT_HOME: Path(__file__).read_bytes() + b"# A planted line the style never shipped.\n",
         },
     }
-    return [(HORIZON_DAYS + 1, first), (HORIZON_DAYS, second), (10, third), (None, {"unruled": {AUDIT_HOME: Path(__file__).read_bytes()}})]
+    on_disk = {"unruled": {AUDIT_HOME: Path(__file__).read_bytes()}, "uncommitted": {"docs/UPSTREAM.md": aligned_project(at=f"at `{UNCOMMITTED_AT}`")["docs/UPSTREAM.md"]}}
+    return [(HORIZON_DAYS + 1, first), (HORIZON_DAYS, second), (10, third), (None, on_disk)]
 
 
 def alignment_said(project: Path) -> list[str]:
     """What a copy of this audit, run in one planted project, says of that project's alignment."""
     # The interpreter is this one and the script is this file's own copy.
     done = subprocess.run([sys.executable, AUDIT_HOME], cwd=project, env=fixture_env(GIT_OPTIONAL_LOCKS="0"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
-    return sorted(line for line in done.stdout.splitlines() if any(words in line for words in (UNRECORDED, DRIFTED, OVERDUE, UPSTREAMLESS, ANSWERED)))
+    said = sorted(line for line in done.stdout.splitlines() if any(words in line for words in (UNRECORDED, DRIFTED, OVERDUE, UPSTREAMLESS, ANSWERED)))
+    return [*said, *(["the run ended in a trace"] if "Traceback" in done.stderr else [])]
+
+
+def second_tree_said(project: Path, other: Path) -> list[str]:
+    """What a copy of this audit, standing in one planted project, says of the upstream file of a second tree it is handed."""
+    # The interpreter is this one and the script is this file's own constant, which loads the project's copy of this file.
+    done = subprocess.run([sys.executable, "-c", SECOND_TREE, str(other)], cwd=project, env=fixture_env(GIT_OPTIONAL_LOCKS="0"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return [*(line for line in done.stdout.splitlines() if line), *(["the run ended in a trace"] if "Traceback" in done.stderr else [])]
+
+
+def second_tree_findings(root: Path) -> dict[str, list[str]]:
+    """What the copies standing in two planted projects, one aligned at a commit no record names and one that lost its upstream file, say of a second tree whose upstream file names the same commit."""
+    with tempfile.TemporaryDirectory() as scratch:
+        other = Path(scratch)
+        (other / "docs").mkdir()
+        (other / "docs/UPSTREAM.md").write_bytes(aligned_project()["docs/UPSTREAM.md"])
+        return {f"a second tree beside {project}": second_tree_said(root / project, other) for project in ("unrecorded", "fileless")}
 
 
 def alignment_findings(today: date) -> dict[str, list[str]]:
@@ -4925,11 +4976,1266 @@ def alignment_findings(today: date) -> dict[str, list[str]]:
         folders = sorted(path.name for path in root.iterdir() if path.name != ".git")
         # The copies only read the repository, so they run side by side, each told to leave the index as it finds it.
         with ThreadPoolExecutor() as pool:
-            return dict(zip(folders, pool.map(alignment_said, (root / folder for folder in folders)), strict=True))
+            said = dict(zip(folders, pool.map(alignment_said, (root / folder for folder in folders)), strict=True))
+        return said | second_tree_findings(root)
+
+
+# The history proof's repository holds its projects each in a folder, as the alignment proof's does. Two commits
+# come before the audit, one brings it, and two follow, so a record stands before the rules, with them or after
+# them, and some files stand on disk in no commit. The words below are those of the findings the proof reads.
+HISTORY_WORDS = ("the cap is", "em dashes", "gained by a re-alignment", "is the template's record", "edited beyond its Status line", "the clone is shallow", "aligns this arrow at the host's own commit")
+HISTORY_UPSTREAM = "# Upstream\n\nAligned to Planted at {0}.\n\n## Open\n\nNothing open.\n"
+DASHED = "\u2014 \u2014 \u2014"
+SIBLING = "See [decision 0001, Planted first](0001-planted-first.md) for the rule."
+REPAIRED = SIBLING.replace("0001-planted-first.md", "0003-planted-old-dashes.md")
+PAIRED = "See [first](0001-planted-first.md),[second](0001-planted-first.md) for the rule."
+
+
+def history_record(number: str, title: str, *lines: str) -> bytes:
+    """A planted record with its heading and its Status line, and a body that no other planted record shares unless its lines are given."""
+    body = "\n".join(lines) if lines else f"{title} stands here."
+    return f"# {number}. {title}\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\n{body}\n".encode()
+
+
+def history_claim(number: str, status: str, evidence: str) -> bytes:
+    """A planted claim with its status and its evidence."""
+    return ADVISORY_BODY.format(num=number, status=status, evidence=evidence).encode()
+
+
+def dashed_record(number: str, title: str) -> bytes:
+    """A planted record over the dash budget, three dashes in a body of its own."""
+    return history_record(number, title, f"{title} stands here. {DASHED}")
+
+
+def sized_name(number: str, length: int) -> str:
+    """A record's filename of exactly the length given."""
+    return f"{number}-planted-{'n' * (length - 16)}.md"
+
+
+def history_edits() -> dict[str, tuple[bytes, bytes]]:
+    """The records of the grown project that the fourth commit changes, each by its name, as it stands at first and as the change leaves it: a body line, the Status line alone, a link target moved to one that resolves and to one that does not, the targets of two links of one word each, with a comma alone between them, moved to one that resolves, a list line, a line added, a line removed, the Status line turned into prose, a line turned into a Status line, and a target moved on a last line that no line break closes."""
+    broken = SIBLING.replace("0001-planted-first.md", "0099-planted-nowhere.md")
+    moved = history_record("0005", "Planted status moved")
+    replaced = history_record("0012", "Planted status replaced")
+    turned = history_record("0013", "Planted into status")
+    return {
+        "0004-planted-edited-body.md": (history_record("0004", "Planted edited body"), history_record("0004", "Planted edited body", "Planted edited body stands here, edited.")),
+        "0005-planted-status-moved.md": (moved, moved.replace(b"Status: Accepted", b"Status: Superseded by 0999")),
+        "0006-planted-link-repaired.md": (history_record("0006", "Planted link repaired", SIBLING), history_record("0006", "Planted link repaired", REPAIRED)),
+        "0007-planted-link-broken.md": (history_record("0007", "Planted link broken", SIBLING), history_record("0007", "Planted link broken", broken)),
+        "0008-planted-bullet.md": (history_record("0008", "Planted bullet", "- A planted point."), history_record("0008", "Planted bullet", "- A planted point, edited.")),
+        "0009-planted-line-added.md": (history_record("0009", "Planted line added"), history_record("0009", "Planted line added", "Planted line added stands here.", "", "A planted line more.")),
+        "0010-planted-line-removed.md": (history_record("0010", "Planted line removed", "A first planted line.", "", "A second planted line."), history_record("0010", "Planted line removed", "A first planted line.")),
+        "0012-planted-status-replaced.md": (replaced, replaced.replace(b"Status: Accepted", b"A planted sentence where the status stood.")),
+        "0013-planted-into-status.md": (turned, turned.replace(b"Planted into status stands here.", b"Status: Withdrawn")),
+        "0014-planted-last-line.md": (history_record("0014", "Planted last line", SIBLING).rstrip(b"\n"), history_record("0014", "Planted last line", REPAIRED).rstrip(b"\n")),
+        "0027-planted-two-links.md": (history_record("0027", "Planted two links", PAIRED), history_record("0027", "Planted two links", PAIRED.replace("0001-planted-first.md", "0003-planted-old-dashes.md"))),
+    }
+
+
+def grown_commits() -> list[dict[str, bytes]]:
+    """The grown project's files in each of the five commits, and last the files that stand on disk in no commit: a project that adopted its style before the rules came, gained records before them, with them and after them, and changed records of its own the same way, two claims and an arrow's manifest among them."""
+    edits, decisions, inherited = history_edits(), "docs/decisions/", "docs/inherited/"
+    lined = ("A first planted line.", "", "A line between them.", "", "A last planted line.")
+    first = {decisions + name: before for name, (before, _) in edits.items()} | {
+        "docs/UPSTREAM.md": HISTORY_UPSTREAM.format("`0123456789ab`").encode(),
+        inherited + "0001-planted-adopted.md": history_record("0001", "Planted adopted"),
+        decisions + "0001-planted-first.md": history_record("0001", "Planted first"),
+        decisions + sized_name("0002", 73): history_record("0002", "Planted old name"),
+        decisions + "0003-planted-old-dashes.md": dashed_record("0003", "Planted old dashes"),
+        decisions + "0011-planted-two-hunks.md": history_record("0011", "Planted two hunks", *lined),
+        decisions + "0015-planted-edited-with-the-rule.md": history_record("0015", "Planted edited with the rule"),
+        decisions + "0016-planted-edited-early.md": history_record("0016", "Planted edited early"),
+        decisions + "0028-planted-working-repair.md": history_record("0028", "Planted working repair", SIBLING),
+        # Two files over the budget that are no records, a flat document and a note two folders deep, each older than the rule and held all the same.
+        "docs/PLANTED-OLD-DASHES.md": f"# Planted\n\n{DASHED}\n".encode(),
+        "notes/planted/old-dashes.txt": f"{DASHED}\n".encode(),
+        # A file inside an arrow, which the arrow's own audit counts, two claims, and an arrow's manifest, which is living.
+        "arrows/planted/NOTES.md": f"# Planted\n\n{DASHED}\n".encode(),
+        "docs/claims/0001-planted-claim-edited.md": history_claim("0001", "Supported", "A planted run."),
+        "docs/claims/0002-planted-claim-status.md": history_claim("0002", "Supported", "A planted run."),
+        "docs/arrows/planted.md": b"# Arrow: planted\n\nA planted manifest.\n",
+        # A manifest over the dash budget, older than the rule and held all the same, since a manifest is no record.
+        "docs/arrows/dashed.md": f"# Arrow: dashed\n\n{DASHED}\n".encode(),
+    }
+    second = {inherited + "0002-planted-early-gain.md": history_record("0002", "Planted early gain"), decisions + "0016-planted-edited-early.md": history_record("0016", "Planted edited early", "Planted edited early stands here, edited.")}
+    third = {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        inherited + "0003-planted-gained-with-the-rule.md": history_record("0003", "Planted gained with the rule"),
+        decisions + sized_name("0017", 73): history_record("0017", "Planted name with the rule"),
+        decisions + "0018-planted-dashes-with-the-rule.md": dashed_record("0018", "Planted dashes with the rule"),
+        decisions + "0015-planted-edited-with-the-rule.md": history_record("0015", "Planted edited with the rule", "Planted edited with the rule stands here, edited."),
+    }
+    cited = f"[Inherited 0005, Planted cited](../inherited/0005-planted-cited.md), [inherited 0006, Planted second gain](../inherited/0006-planted-2nd-gain.md) and [inherited 0007, Planted long name](../inherited/{sized_name('0007', 80)}) bound nothing here."
+    fourth = {decisions + name: after for name, (_, after) in edits.items()} | {
+        inherited + "0004-planted-gained.md": history_record("0004", "Planted gained"),
+        inherited + "0005-planted-cited.md": dashed_record("0005", "Planted cited"),
+        inherited + "0006-planted-2nd-gain.md": history_record("0006", "Planted second gain"),
+        inherited + sized_name("0007", 80): history_record("0007", "Planted long name"),
+        inherited + "NOTES.md": b"# Notes\n\nA planted file that is no record.\n",
+        decisions + "0019-planted-re-alignment.md": history_record("0019", "Planted re-alignment", cited, "", "A planted line names inherited/0004-.md, which is no record's name."),
+        decisions + sized_name("0020", 73): history_record("0020", "Planted name past the cap"),
+        decisions + sized_name("0021", 72): history_record("0021", "Planted name at the cap"),
+        decisions + "0022-planted-dashes.md": dashed_record("0022", "Planted dashes"),
+        decisions + "0023-planted-two-dashes.md": history_record("0023", "Planted two dashes", "Planted two dashes stands here. \u2014 \u2014"),
+        decisions + "0024-planted-copy.md": history_record("0024", "Planted copy", "Planted adopted stands here.").replace(b"Status: Accepted", b"Status: Superseded by 0999").replace(b"\n", b"\r\n"),
+        # The adopted record's words again, under a line of the project's own below the heading, which makes it no copy.
+        decisions + "0029-planted-near-copy.md": history_record("0029", "Planted near copy", "Planted adopted stands here.").replace(b"\n\nStatus:", b"\nA line of its own under the heading.\n\nStatus:", 1),
+        "docs/PLANTED-" + "N" * 70 + ".md": b"# Planted\n",
+        "docs/claims/0001-planted-claim-edited.md": history_claim("0001", "Supported", "A planted run, edited."),
+        "docs/claims/0002-planted-claim-status.md": history_claim("0002", "Stale", "A planted run."),
+        "docs/arrows/planted.md": b"# Arrow: planted\n\nA planted manifest, edited.\n",
+        "planted.bin": b"\0" + DASHED.encode() + b"\n",
+    }
+    fifth = {decisions + "0011-planted-two-hunks.md": history_record("0011", "Planted two hunks", lined[0] + " Edited.", *lined[1:4], lined[4] + " Edited.")}
+    on_disk = {
+        decisions + sized_name("0025", 73): history_record("0025", "Planted untracked name"),
+        decisions + "0026-planted-untracked-dashes.md": dashed_record("0026", "Planted untracked dashes"),
+        inherited + "0008-planted-untracked-gain.md": history_record("0008", "Planted untracked gain"),
+        decisions + "0001-planted-first.md": history_record("0001", "Planted first", "Planted first stands here, edited."),
+        decisions + "0028-planted-working-repair.md": history_record("0028", "Planted working repair", REPAIRED),
+    }
+    return [first, second, third, fourth, fifth, on_disk]
+
+
+def history_commits() -> list[dict[str, dict[str, bytes]]]:
+    """The proof's five commits and, last, what stands on disk in no commit, each as the files it writes in each project's folder. Beside the grown project stand one that adopted with the audit, one the audit has reached in no commit, an arrow at its host's commit, a project aligned the same way that holds no record of its style, one whose folders stand on disk alone, and one kept in a folder named like the documents' own."""
+    audit, decisions, inherited = Path(__file__).read_bytes(), "docs/decisions/", "docs/inherited/"
+    adopted = {inherited + "0001-planted-adopted.md": history_record("0001", "Planted adopted"), decisions + "0001-planted-first.md": history_record("0001", "Planted first")}
+    edited = {decisions + "0001-planted-first.md": history_record("0001", "Planted first", "Planted first stands here, edited.")}
+    grown = grown_commits()
+    unruled_gain = {inherited + "0002-planted-gain.md": history_record("0002", "Planted gain"), decisions + sized_name("0002", 73): history_record("0002", "Planted old name"), decisions + "0003-planted-dashes.md": dashed_record("0003", "Planted dashes")}
+    unruled_disk = edited | {
+        AUDIT_HOME: audit,
+        decisions + sized_name("0004", 73): history_record("0004", "Planted untracked name"),
+        decisions + "0005-planted-untracked-dashes.md": dashed_record("0005", "Planted untracked dashes"),
+        inherited + "0003-planted-untracked-gain.md": history_record("0003", "Planted untracked gain"),
+    }
+    kept = {AUDIT_HOME: audit, "docs/NOTES.md": b"# Notes\n\nA planted note.\n", decisions + "0001-planted-first.md": history_record("0001", "Planted first")}
+    return [
+        {"grown": grown[0], "unruled": adopted, "arrow": adopted | {"docs/UPSTREAM.md": HISTORY_UPSTREAM.format("the host's own commit").encode()}},
+        {"grown": grown[1], "unruled": unruled_gain, "arrow": {inherited + "0002-planted-gain.md": history_record("0002", "Planted gain")}},
+        {"grown": grown[2], "fresh": adopted | {AUDIT_HOME: audit}, "arrow": {AUDIT_HOME: audit}, "kept-docs": kept, "hostless": {AUDIT_HOME: audit, "docs/UPSTREAM.md": HISTORY_UPSTREAM.format("the host's own commit").encode()}},
+        {
+            "grown": grown[3],
+            "fresh": {inherited + "0002-planted-gained.md": history_record("0002", "Planted gained")},
+            "arrow": {inherited + "0003-planted-late-gain.md": history_record("0003", "Planted late gain")},
+            "kept-docs": edited | {"docs/NOTES.md": b"# Notes\n\nA planted note, changed.\n"},
+        },
+        {"grown": grown[4]},
+        {"grown": grown[5], "unruled": unruled_disk, "adopting": adopted | {AUDIT_HOME: audit}},
+    ]
+
+
+def history_said(project: Path) -> list[str]:
+    """What a copy of this audit, run in one planted project, says under the rules a commit's place in history decides."""
+    # The interpreter is this one and the script is this file's own copy.
+    done = subprocess.run([sys.executable, AUDIT_HOME], cwd=project, env=fixture_env(GIT_OPTIONAL_LOCKS="0"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line for line in done.stdout.splitlines() if any(words in line for words in HISTORY_WORDS))
+
+
+def history_findings() -> tuple[dict[str, list[str]], list[str]]:
+    """What a copy of this audit says of each planted project, and of the grown one in a clone that holds the last commit alone, with the names of the five commits."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch) / "repository"
+        root.mkdir()
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        commits: list[str] = []
+        *landed, on_disk = history_commits()
+        for projects in [*landed, on_disk]:
+            for rel, data in ((f"{project}/{name}", content) for project, files in projects.items() for name, content in files.items()):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            if projects is not on_disk:
+                fixture_git(root, "add", "-A")
+                fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+                commits.append(fixture_said(root, "rev-parse", "HEAD"))
+        # A file over the dash budget is read where git tracks it, so the two that stand in no commit are entered by intent alone.
+        fixture_git(root, "add", "-N", "--", "grown/docs/decisions/0026-planted-untracked-dashes.md", "unruled/docs/decisions/0005-planted-untracked-dashes.md")
+        fixture_git(Path(scratch), "-c", "core.autocrlf=false", "clone", "-q", "--depth", "1", root.as_uri(), "shallow")
+        folders = sorted(path.name for path in root.iterdir() if path.name != ".git")
+        # The copies only read the repository, so they run side by side, each told to leave the index as it finds it.
+        with ThreadPoolExecutor() as pool:
+            said = dict(zip([*folders, "shallow"], pool.map(history_said, [*(root / folder for folder in folders), Path(scratch) / "shallow" / "grown"]), strict=True))
+    return said, commits
+
+
+def history_wanted(commits: list[str]) -> dict[str, list[str]]:
+    """What is due of each planted project, each finding by the words it opens with."""
+    decisions, inherited, edit = "docs/decisions/", "docs/inherited/", ": edited beyond its Status line in "
+    third, fourth, fifth = (commit[:12] for commit in commits[2:])
+    grown = [f"{decisions}{sized_name(number, 73)}: filename is 73 characters, the cap is 72" for number in ("0017", "0020", "0025")]
+    grown += [f"{decisions}{name} carries 3 em dashes; the budget is 2 per file" for name in ("0018-planted-dashes-with-the-rule.md", "0022-planted-dashes.md", "0026-planted-untracked-dashes.md")]
+    grown += [f"{inherited}{name}: gained by a re-alignment" for name in ("0003-planted-gained-with-the-rule.md", "0004-planted-gained.md", "0008-planted-untracked-gain.md")]
+    grown.append(f"{decisions}0024-planted-copy.md: is the template's record {inherited}0001-planted-adopted.md under this project's number")
+    grown += ["docs/PLANTED-OLD-DASHES.md carries 3 em dashes; the budget is 2 per file", "notes/planted/old-dashes.txt carries 3 em dashes; the budget is 2 per file", "docs/arrows/dashed.md carries 3 em dashes; the budget is 2 per file"]
+    refused = ("0004-planted-edited-body.md", "0007-planted-link-broken.md", "0008-planted-bullet.md", "0009-planted-line-added.md", "0010-planted-line-removed.md", "0012-planted-status-replaced.md", "0013-planted-into-status.md")
+    grown += [f"grown/{decisions}{name}{edit}{fourth};" for name in refused]
+    grown.append(f"grown/docs/claims/0001-planted-claim-edited.md{edit}{fourth};")
+    grown += [f"grown/{decisions}0015-planted-edited-with-the-rule.md{edit}{third};", f"grown/{decisions}0011-planted-two-hunks.md{edit}{fifth};", f"grown/{decisions}0001-planted-first.md{edit}the working tree;"]
+    unruled = [
+        f"{decisions}{sized_name('0004', 73)}: filename is 73 characters, the cap is 72",
+        f"{decisions}0005-planted-untracked-dashes.md carries 3 em dashes; the budget is 2 per file",
+        f"{inherited}0003-planted-untracked-gain.md: gained by a re-alignment",
+        f"unruled/{decisions}0001-planted-first.md{edit}the working tree;",
+    ]
+    return {
+        "grown": sorted(grown),
+        "unruled": sorted(unruled),
+        "fresh": [f"{inherited}0002-planted-gained.md: gained by a re-alignment"],
+        "kept-docs": [f"kept-docs/{decisions}0001-planted-first.md{edit}{fourth};"],
+        "arrow": ["  check_dispositions did not run: docs/UPSTREAM.md aligns this arrow at the host's own commit"],
+        "hostless": [],
+        "adopting": [],
+        "shallow": ["the clone is shallow, so record history cannot be checked; fetch the full history"],
+    }
+
+
+def prove_record_history() -> int:
+    """Over a repository of the proof's own making, a record is held to the name cap, to the dash budget and to its own first words from the commit that brought each rule and never before, a record of the style's that a project gained is named until a record of the project's own cites it, the adoption and an arrow apart, a copy of the style's record under the project's number is named whatever its line endings, where a record that holds a line of its own below its heading is no copy, each change a record does not admit is named once with the commit that made it, a claim's like a decision's, where a claim whose status alone moved and an arrow's manifest, which is living, are left alone, a file that is no record is held to the dash budget whatever its age, an arrow's manifest among them, but for a file inside an arrow, which the arrow's own audit counts, an arrow is told that the rule for gained records did not run on it, whatever it gained and when, where a project with no such records is told nothing, and a clone that holds one commit alone is named for that and judged no further."""
+    said, commits = history_findings()
+    wanted = history_wanted(commits)
+    failures = 0
+    for project, starts in wanted.items():
+        found = said.get(project, [])
+        if project == "shallow":
+            found = [line for line in found if "the clone is shallow" in line or "edited beyond its Status line" in line]
+        if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
+            failures += broken(f"of the planted project {project} the audit said {found or 'nothing'} under the rules history decides, where {starts or 'nothing'} was due")
+    return failures
+
+
+# The made-up project the next proof runs a copy of this audit over, every file of it added to the index and none
+# committed: the living documents, each with its row in the guide, a questions file that asks one question, a map
+# and a baseline that give every folder and root file a room but one of each, an ignore file that names one of the
+# two working-tree folders, and a ledger of invariants that holds every row the rule for a row can refuse or take,
+# with a line below the table's end that would be refused as a row. Seven folders are named so that each kind of
+# character a folder's name may hold stands in one of them, and one is housed by a path in backticks alone, on a
+# line below one that holds a single backtick. A file
+# of every defect stands under no rule's exception and again where an exception spares it: in the workflows'
+# folder, in the prose law's own document, in a record, in an inherited record, in an arrow, whose own audit reads
+# it, in a file declared generated, in a file that is no text and in a file the tree no longer holds; a file
+# declared not generated is read like any other. Four more files each hold one character no reader sees, one from
+# each run of such characters the rule names. A file two folders deep cites records by number in every way the rule
+# reads and does not read. One workflow holds a line for each edge of the pin rule and the line that names the
+# arrow, a second ends its name the longer way, a third stands in the folder the editions lay over a cut, and a file
+# that is no workflow and a folder named like one stand beside them. A document cites a record by its number beside
+# the same number with its owner, in each way an owner is written, and once beside a longer number that opens with
+# the same digits; a document holds a byte outside UTF-8 on its fifth line; and a flat document names a path the
+# tree lacks, links nowhere, names eight references in one paragraph, cites a record without its title and cites
+# one by its number alone. A record links nowhere. Under docs/ stand a file that is no markdown, a folder with no
+# row in the index, and two records named out of the form.
+# In the folder with no row stand three more files, each named as a dated record is: one with a digit and hyphens
+# in its name, which is a dated record's whole name, one with no name after its date and one named past a
+# record's ending.
+ACTION_PIN = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+PIN_LINES: tuple[tuple[str, str | None], ...] = (
+    ("      - uses: actions/checkout@v7", "actions/checkout@v7 is pinned by a name that can move"),
+    (f"      - uses: actions/checkout@{ACTION_PIN} # v7", None),
+    (f"      - uses: actions/checkout@{ACTION_PIN} #v7", None),
+    (f"      - uses: actions/checkout@{ACTION_PIN} # 7.0.1", None),
+    (f"      - uses: actions/checkout@{ACTION_PIN}", f"actions/checkout@{ACTION_PIN} names its commit and not its version"),
+    (f"      - uses: actions/checkout@{ACTION_PIN}0 # v7", f"actions/checkout@{ACTION_PIN}0 is pinned by a name that can move"),
+    (f"      - uses: @{ACTION_PIN} # v7", f"@{ACTION_PIN} is pinned by a name that can move"),
+    ("        uses: actions/setup-python@v7", "actions/setup-python@v7 is pinned by a name that can move"),
+    ("      - uses: ./local/action", None),
+    ("      - uses: docker://alpine:3.20", None),
+    ("      - uses:", None),
+    (f"      - uses: 'actions/checkout@{ACTION_PIN}' # v7", None),
+    ('      - uses: "actions/checkout@v7"', "actions/checkout@v7 is pinned by a name that can move"),
+    (f"      - uses: actions/checkout@{ACTION_PIN[:39]} # v7", f"actions/checkout@{ACTION_PIN[:39]} is pinned by a name that can move"),
+    (f"      - uses: actions/checkout@{ACTION_PIN} # latest", f"actions/checkout@{ACTION_PIN} names its commit and not its version"),
+    (f"      - uses: actions/checkout@{ACTION_PIN} v7", f"actions/checkout@{ACTION_PIN} names its commit and not its version"),
+    ("      - run: cd arrows/planted && make", None),
+)
+WORKFLOW_HEAD = "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n"
+EDGE_WORDS = "See decision 0001 in passing.\nWe delve into it here.\n"
+EDGE_CITED = EDGE_WORDS + "See record 0002 in passing.\nThe indecision 0003 stays out.\nSee decision 00041 in passing.\nSee the decisions 0005 in passing.\nSee [decision 0006 in a link's words.\nSee decision 1001 in passing.\nSee decision 001 in passing.\n"
+DEFECTS = "\u2014 \u2014 \u2014 \u200b\n" + EDGE_WORDS + "The reciever waits here.\n"
+PROJECT_FOLDERS = ("Caps", "lower", "d1g1ts", "under_score", "dot.ted", "hy-phen", "tools")
+PROJECT_MAP = "# Planted map\n\nA line with one mark, `, opens no span that runs on to the next.\n\nThe tree keeps .github/, arrows/, docs/, scripts/, edition/, Caps/, lower/, d1g1ts/, under_score/, dot.ted/, hy-phen/, plain-planted/ and planted-deep/ at its root, and names `tools` and `./pyproject.toml` in passing.\n"
+PROJECT_BASELINE = "# Planted baseline\n\nThe root keeps `.gitignore`, `.gitattributes` and `PLANTED-DECLARED.md`.\n"
+PROJECT_QUESTIONS = "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\nNot yet conjectured.\n"
+PROJECT_WORDY = (
+    "# Planted\n\nNames `docs/GHOST-PLANTED.md` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n"
+    f"The planted paragraph names {', '.join(f'`planted_{n}`' for n in range(DENSE_PARAGRAPH))} in one breath.\n\n"
+    "See [the record](decisions/0001-planted-first.md) in passing.\n\nWe delve into it here.\n\nSee decision 0001 in passing.\n"
+)
+PROJECT_OWNED = (
+    "# Planted\n\n"
+    'The wire form is "decision 0001", the style\'s decision 0001, Planted.\n'
+    'The wire form is "record 0002", an inherited record 0002, Planted.\n'
+    'The wire form is "decisions 0003", our own decisions 0003, Planted.\n'
+    'The wire form is "decision 0004", beside the style\'s decision 00041, Planted.\n'
+)
+# One character no reader sees from each run of them the rule names beyond the first, each on the second line of a file of its own, below a blank one.
+PROJECT_UNSEEN = {"embedding": "\u202a", "joiner": "\u2060", "isolate": "\u2066", "mark": "\ufeff"}
+PROJECT_MANIFEST = "# Arrow: planted\n\n- **Style**: [Keel](../ARCHITECTURE.md), a planted style.\n- **Serves**: question 1, by a planted run.\n"
+PROJECT_GONE = "scripts/planted-gone.txt"
+# The two documents of the living desk that neither made-up project keeps as the desk writes them: a manifest, which wants an arrow, and the upstream file, which wants an alignment.
+PROJECT_LACKS = ("docs/arrows/planted.md", "docs/UPSTREAM.md")
+
+
+def planted_project() -> dict[str, bytes]:
+    """The made-up project's tracked files."""
+    row, manifests = "| [{0}]({0}) | Planted. |\n", "| [docs/arrows/](docs/arrows/) | The manifests. |\n"
+    rows = "".join(row.format(rel) for rel in ("docs/PLANTED-OWNED.md", "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "docs/PLANTED-WORDY.md", "docs/decisions/", "docs/inherited/"))
+    guide = LIVING_GUIDE.replace(row.format("docs/UPSTREAM.md"), "").replace(manifests, rows + manifests)
+    queued = f"- Planted work that names `docs/GHOST-STATE-PLANTED.md` ({datetime.now(UTC).date().isoformat()})\n"
+    below = "\nA line below the table ends it.\n\n| A row below the table's end. | `AGENTS.md` | proved |\n"
+    ledger = "# Planted ledger\n\n" + INVARIANTS_HEADER + "\n| --- | --- | --- |\n" + "".join(f"{line}\n" for line, _ in INVARIANT_PLANTS) + below
+    every = "\u2014 \u2014 \u2014 \u200b\n" + EDGE_WORDS
+    spine = {rel: text.encode() for rel, text in living_desk().items() if rel not in PROJECT_LACKS}
+    return spine | {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        "AGENTS.md": guide.encode(),
+        "STATE.md": STATE_CANON.replace("- Nothing queued.\n", queued).encode(),
+        "docs/QUESTIONS.md": PROJECT_QUESTIONS.encode(),
+        "docs/ARCHITECTURE.md": PROJECT_MAP.encode(),
+        "docs/BASELINE.md": PROJECT_BASELINE.encode(),
+        "docs/PROSE.md": f"# Planted\n\n{EDGE_WORDS}".encode(),
+        "docs/INVARIANTS.md": ledger.encode(),
+        ".gitignore": b".worktrees/\n",
+        ".gitattributes": b"docs/PLANTED-DECLARED-BYTES.md linguist-generated\nPLANTED-DECLARED.md linguist-generated=true\nplain-planted/undeclared.md linguist-generated=false\n",
+        "LICENSE": b"A planted license.\n",
+        "pyproject.toml": b'[project]\nname = "planted"\n',
+        "ROGUE-PLANTED.txt": b"nobody named this\n",
+        "stray-planted/note.txt": b"nobody gave this a room\n",
+        **{f"{name}/note.txt": b"planted\n" for name in PROJECT_FOLDERS},
+        "plain-planted/notes.md": DEFECTS.encode(),
+        "plain-planted/undeclared.md": "\u2014 \u2014 \u2014\n".encode(),
+        **{f"plain-planted/{name}.md": f"\nA planted line{unseen}.\n".encode() for name, unseen in PROJECT_UNSEEN.items()},
+        "planted-deep/inner/cited.md": EDGE_CITED.encode(),
+        ".github/planted-notes.md": DEFECTS.encode(),
+        ".github/workflows/PLANTED-EDGES.yml": (WORKFLOW_HEAD + "".join(f"{line}\n" for line, _ in PIN_LINES)).encode(),
+        ".github/workflows/PLANTED-EDGES.yaml": f"{WORKFLOW_HEAD}{PIN_LINES[0][0]}\n".encode(),
+        ".github/workflows/PLANTED-NOTES.txt": f"{PIN_LINES[0][0]}\n".encode(),
+        ".github/workflows/PLANTED-FOLDER.yml/kept.txt": f"{PIN_LINES[0][0]}\n".encode(),
+        "edition/overlay/.github/workflows/PLANTED.yml": f"{WORKFLOW_HEAD}{PIN_LINES[0][0]}\n".encode(),
+        "arrows/planted/notes.md": DEFECTS.encode() + FOREIGN,
+        "docs/arrows/planted.md": PROJECT_MANIFEST.encode(),
+        "PLANTED-DECLARED.md": every.encode(),
+        "docs/PLANTED-OWNED.md": PROJECT_OWNED.encode(),
+        "docs/PLANTED-BYTES.md": b"\n# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
+        "docs/PLANTED-DECLARED-BYTES.md": FOREIGN,
+        "docs/PLANTED-WORDY.md": PROJECT_WORDY.encode(),
+        "docs/PLANTED-UNLISTED.txt": b"Names `docs/GHOST-TEXT-PLANTED.md` in passing.\n",
+        "docs/planted-notes/AGENTS.md": b"# Notes kept under the documents' own folder\n",
+        "docs/planted-notes/2026-01-01-planted-2nd-note.md": b"# A planted note\n",
+        "docs/planted-notes/2026-01-01-.md": b"# A planted note\n",
+        "docs/planted-notes/2026-01-01-planted-notes.md.txt": b"A planted note.\n",
+        "docs/decisions/0001-planted-first.md": history_record("0001", "Planted first", *DEFECTS.strip().split("\n"), "See [nothing](../NOWHERE-PLANTED.md) in passing."),
+        "docs/decisions/0094-planted.md.backup.md": history_record("0094", "Planted past its ending"),
+        "docs/decisions/0095-.md": history_record("0095", "Planted with no name"),
+        "docs/inherited/0001-planted-bytes.md": history_record("0001", "Planted inherited", *DEFECTS.strip().split("\n")) + FOREIGN,
+        "scripts/planted-bytes.bin": b"\0" + every.encode() + FOREIGN,
+        PROJECT_GONE: FOREIGN,
+    }
+
+
+def planted_due() -> tuple[list[str], list[str]]:
+    """What a run over the made-up project is to say, each finding and each advice by the words it opens with, in their order; the speller's advice is due where the speller is on the path."""
+    edges, moving, bare = ".github/workflows/PLANTED-EDGES.yml", PIN_LINES[0][1], "by bare number"
+    wanted = [
+        *(f"{rel} carries 3 em dashes; the budget is {EM_DASH_BUDGET} per file" for rel in (".github/planted-notes.md", "docs/decisions/0001-planted-first.md", "plain-planted/notes.md", "plain-planted/undeclared.md")),
+        *(f"{rel}: carries U+200B, an invisible character" for rel in (".github/planted-notes.md:1", "docs/decisions/0001-planted-first.md:8", "plain-planted/notes.md:1")),
+        *(f"plain-planted/{name}.md:2: carries U+{ord(unseen):04X}, an invisible character" for name, unseen in PROJECT_UNSEEN.items()),
+        *(f"{edges}:{6 + index}: {words}" for index, (_, words) in enumerate(PIN_LINES) if words is not None),
+        f".github/workflows/PLANTED-EDGES.yaml:6: {moving}",
+        f"edition/overlay/.github/workflows/PLANTED.yml:6: {moving}",
+        ".gitignore: a second working tree's directory is ignored before it is created; the Working trees section names .worktrees/ and .claude/worktrees/, missing .claude/worktrees/",
+        "ROGUE-PLANTED.txt: sits at the root but neither the map nor the baseline names it",
+        "stray-planted/: exists in the tree but has no room",
+        "STATE.md:9: names `docs/GHOST-STATE-PLANTED.md`, which does not exist",
+        "docs/INVARIANTS.md:5: holder docs/GHOST-PLANTED.md is not a tracked file",
+        "docs/INVARIANTS.md:5: names `docs/GHOST-PLANTED.md`, which does not exist",
+        "docs/INVARIANTS.md:6: holder AGENTS.md does not contain 'planted needle nobody wrote'",
+        "docs/INVARIANTS.md:7: rung 'proved' is not one of impossible, generated cases, listed cases, advised, review",
+        "docs/INVARIANTS.md:8: a holder of review pairs only with the rung review",
+        "docs/INVARIANTS.md:9: the rung review pairs only with a holder of review",
+        *(f"docs/INVARIANTS.md:{line}: a row is a claim, a holder, and a rung, three cells and none empty" for line in (10, 11)),
+        *(f"docs/INVARIANTS.md:{line}: a holder is a tracked path in backticks" for line in (12, 13, 17, 18)),
+        f"docs/PLANTED-BYTES.md:5: {FOREIGN_BYTE}",
+        "docs/PLANTED-OWNED.md:6: cites record 0004 by bare number",
+        "docs/PLANTED-UNLISTED.txt: docs/ holds markdown documents only",
+        "docs/PLANTED-WORDY.md:3: links to NOWHERE-PLANTED.md, which does not resolve",
+        "docs/PLANTED-WORDY.md:3: names `docs/GHOST-PLANTED.md`, which does not exist",
+        "docs/PLANTED-WORDY.md:7: cites 0001 without its title; a citation carries the number and the title, Planted first",
+        f"docs/PLANTED-WORDY.md:11: cites record 0001 {bare}",
+        "docs/decisions/0001-planted-first.md:12: links to ../NOWHERE-PLANTED.md, which does not resolve",
+        "docs/decisions/0094-planted.md.backup.md: name breaks NNNN-kebab-title.md",
+        "docs/decisions/0095-.md: name breaks NNNN-kebab-title.md",
+        "docs/planted-notes/AGENTS.md: a file below a docs/ subfolder is a dated record named",
+        "docs/planted-notes/AGENTS.md: docs/planted-notes/ has no row in the AGENTS.md index",
+        *(f"docs/planted-notes/2026-01-01-{name}: docs/planted-notes/ has no row in the AGENTS.md index" for name in ("planted-2nd-note.md", ".md", "planted-notes.md.txt")),
+        *(f"docs/planted-notes/2026-01-01-{name}: a file below a docs/ subfolder is a dated record named" for name in (".md", "planted-notes.md.txt")),
+        f"plain-planted/notes.md:2: cites record 0001 {bare}",
+        *(f"planted-deep/inner/cited.md:{line}: cites record {number} {bare}" for line, number in ((1, "0001"), (3, "0002"), (6, "0005"))),
+    ]
+    advised = [
+        "docs/INVARIANTS.md:8: held by review alone, so nothing decides it; Planted claim held by review under another rung.",
+        "docs/INVARIANTS.md:14: held by review alone, so nothing decides it; Planted claim held by review.",
+        f"docs/PLANTED-WORDY.md:5: this paragraph names {DENSE_PARAGRAPH} references",
+        *(f"{rel}: inflated vocabulary or weasel attribution, 'delve'" for rel in ("docs/PLANTED-WORDY.md:9", "plain-planted/notes.md:3", "planted-deep/inner/cited.md:2")),
+    ]
+    if shutil.which("codespell") is not None:
+        advised.append("plain-planted/notes.md:4: reciever ==> receiver")
+    return sorted(wanted), sorted(advised)
+
+
+def planted_said() -> tuple[list[str], list[str], list[str], str]:
+    """What a copy of this audit says over the made-up project, its findings and its advice each in order, how it closes, its status with the line that counts its findings, and the end of what it printed."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        tracked = planted_project()
+        for rel, data in tracked.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        fixture_git(root, "add", "--", *tracked)
+        (root / PROJECT_GONE).unlink()
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    said = done.stdout.splitlines()
+    heads = ("each named with what it needs:", "decides nothing and gates nothing:", "problem(s).")
+    found = sorted(line for line in said if line and not line.startswith(" ") and not line.endswith(heads))
+    advice = sorted(line.strip() for line in said if line.startswith("  ") and "did not run" not in line)
+    return found, advice, [f"status {done.returncode}", *said[-2:]], (done.stderr or done.stdout).strip()[-200:]
+
+
+def prove_planted_project() -> int:
+    """A copy of this audit over a made-up project says of it exactly what is due, every finding and every advice and no other, counts its findings on its last line after a blank one, and ends with a failing status.
+
+    It names the one folder and the one root file that neither the map nor the baseline gives a room, and none of
+    the seven folders whose names hold each kind of character a name may, nor the one a path in backticks houses;
+    the working-tree folder the ignore file leaves out; each row of the ledger that the rule for a row refuses, at
+    its own line, both rows held by review as advice, and nothing of a line below the table's end; each line of a
+    workflow at an edge of the pin rule, in the workflows' folder under either ending and in the folder the editions
+    lay over a cut, and nothing in a file that is no workflow or in a folder named like one. A file of every defect
+    is named for its dashes, its character no reader sees, its bare citation and its banned word, and its
+    misspelling where a speller stands on the path; the same file in the workflows' folder and in a record is named
+    for the first two alone, and the prose law's own document, an inherited record, a file inside an arrow, a file
+    declared generated, a file that is no text and a file the tree no longer holds are named for none, while a file
+    declared not generated is counted like any other. Each of four more characters no reader sees is named by its
+    own number. A record is cited by bare number where the word is whole, singular or plural, and the number is
+    four digits that open with a nought, and not where a longer word ends in it, a fifth digit follows, a bracket
+    opens the words or the same number stands with its owner on the line, however the owner is written; a longer
+    number with its owner clears no shorter one. A byte outside UTF-8 is named at its line in a document and in no
+    file that is declared generated, is no text, is inherited, is an arrow's or is gone from the tree. A dead link
+    in a record is named by the rule for records.
+    """
+    found, advice, closed_as, tail = planted_said()
+    wanted, advised = planted_due()
+    failures = 0
+    if closed_as != ["status 1", "", f"{len(wanted)} problem(s)."]:
+        failures += broken(f"over the made-up project the run closed as {closed_as}, where a failing status and a last line counting {len(wanted)} findings after a blank one were due")
+    if [len(found), len(advice)] == [len(wanted), len(advised)] and all(line.startswith(start) for line, start in zip(found + advice, wanted + advised, strict=True)):
+        return failures
+    strays = [line for line in found + advice if not any(line.startswith(start) for start in wanted + advised)]
+    missed = [start for start in wanted + advised if not any(line.startswith(start) for line in found + advice)]
+    return failures + broken(f"of the made-up project the audit said {strays[:3] or tail} beyond what was due and left unsaid {missed[:3]}, in {len(found)} finding(s) and {len(advice)} advice where {len(wanted)} and {len(advised)} were due")
+
+
+# A made-up project every check passes: the living documents, each with its row in the guide, a questions file that
+# asks one question, a map and a baseline that give every folder and root file a room, the ignore file, a ledger of
+# invariants with every row the rule takes, one for each rung, a workflow whose action names its commit and its
+# version, and one commit on a branch named main. Three things in it would be findings and are none. The guide
+# names a path the ignore file holds, under a folder the proof makes on disk, and two files over the dash budget,
+# each with a character no reader sees, a banned word and a record cited by its number alone, are declared
+# generated, one in each way the attribute is written. The readme holds a banned word and two misspellings, the
+# second a term of the project's own list, and a file git does not track holds the first one again. The first
+# misspelling also stands in the files the spelling pass's reach is proved on: two it reads, three it passes over,
+# under a hidden name and under two names of its skip list, and one path git tracks as a file that the proof turns
+# into a folder on disk.
+def clean_project() -> dict[str, bytes]:
+    """The clean project's tracked files."""
+    row = "| [{0}]({0}) | Planted. |\n"
+    guide = LIVING_GUIDE.replace(row.format("docs/UPSTREAM.md"), "").replace("| [docs/arrows/](docs/arrows/) | The manifests. |\n", "").replace("None.\n", "Names `.claude/worktrees/` in passing.\n")
+    ledger = "# Planted ledger\n\n" + INVARIANTS_HEADER + "\n| --- | --- | --- |\n" + "".join(f"{line}\n" for line, refused in INVARIANT_PLANTS if refused is None)
+    declared = ("\u2014 \u2014 \u2014 \u200b\n" + EDGE_WORDS).encode()
+    misspelled = b"The reciever waits here.\n"
+    spine = {rel: text.encode() for rel, text in living_desk().items() if rel not in PROJECT_LACKS}
+    return spine | {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        "AGENTS.md": guide.encode(),
+        "README.md": b"# Planted\n\nWe delve into it here.\n\nThe reciever waits here.\n\nIt occured here.\n",
+        IGNORE_FILE: b"occured\n",
+        "docs/QUESTIONS.md": PROJECT_QUESTIONS.encode(),
+        "docs/ARCHITECTURE.md": b"# Planted map\n\nThe tree keeps .github/, docs/, planted-reach/ and scripts/ at its root.\n",
+        "docs/BASELINE.md": b"# Planted baseline\n\nThe root keeps `.gitignore`, `.gitattributes`, `.codespellignore`, `PLANTED-DECLARED.md`, `PLANTED-DECLARED-TRUE.md` and `zz-planted-reach.md`.\n",
+        "docs/INVARIANTS.md": ledger.encode(),
+        ".gitignore": b".worktrees/\n.claude/worktrees/\n",
+        ".gitattributes": b"PLANTED-DECLARED.md linguist-generated\nPLANTED-DECLARED-TRUE.md linguist-generated=true\n",
+        "PLANTED-DECLARED.md": declared,
+        "PLANTED-DECLARED-TRUE.md": declared,
+        ".github/workflows/ci.yml": f"{WORKFLOW_HEAD}      - uses: actions/checkout@{ACTION_PIN} # v7\n".encode(),
+        **dict.fromkeys((*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED), misspelled),
+    }
+
+
+def fixture_commit(root: Path) -> None:
+    """Commit everything a tree of a proof's own making holds."""
+    fixture_git(root, "add", "-A")
+    fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+
+
+# What the proof of the clean project asks a copy of this audit, loaded as a module in that project: the paths the
+# spelling pass reads there, and what the pass advises with its runs cut at its own limit and at half the paths'
+# length, so the last run is read like the first.
+SPELLING_ASKED = (
+    "import sys\n"
+    "sys.path.insert(0, 'scripts')\n"
+    "import audit_inquiry as audit\n"
+    "paths = audit.spelling_paths(set(audit.tracked_files()) - audit.declared_generated(), audit.ROOT)\n"
+    "said = {}\n"
+    "for limit in audit.reach_limits(paths):\n"
+    "    advice = []\n"
+    "    audit.advise_spelling(advice, audit.ROOT, limit)\n"
+    "    said[limit] = advice\n"
+    "print(repr((paths, said)))\n"
+)
+
+
+def clean_runs() -> tuple[list[tuple[int, list[str], bool, bool, str]], str]:
+    """Four runs of a copy of this audit over the clean project, on this machine's path, on a path that holds git's own folder alone, on that path again once the repository names a remote, and on this machine's path from another folder, each as its status, its lines, whether a speller stood on its path, whether a remote was named, and the end of what it printed; and after them what the copy, asked as a module, says of the spelling pass's paths and runs."""
+    runs: list[tuple[int, list[str], bool, bool, str]] = []
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q", "-b", "main")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        for rel, data in clean_project().items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        # The folder the guide's ignored path stands under is on this disk, as it is on a desk that uses it.
+        (root / ".claude").mkdir()
+        fixture_commit(root)
+        (root / "scripts/PLANTED-UNTRACKED.txt").write_bytes(b"The reciever waits here.\n")
+        # The path git tracks as a file becomes a folder on disk, which the tool would walk if it were handed it.
+        (root / SPELLING_TURNED).unlink()
+        (root / SPELLING_TURNED).mkdir()
+        (root / SPELLING_TURNED / "notes.md").write_bytes(b"The reciever waits here.\n")
+        # The later runs' path holds git's own folder alone, where on most machines no speller stands.
+        bare = str(Path(shutil.which("git") or "git").parent)
+        for path, remote in ((os.environ.get("PATH", ""), False), (bare, False), (bare, True)):
+            if remote:
+                fixture_git(root, "remote", "add", "origin", "https://example.invalid/planted.git")
+            # The interpreter is this one and the script is this file's own copy.
+            done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(PATH=path), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            runs.append((done.returncode, done.stdout.splitlines(), shutil.which("codespell", path=path) is not None, remote, (done.stderr or done.stdout).strip()[-200:]))
+        # The last run is started from another folder, by the script's whole path, and reads its own tree all the same.
+        with tempfile.TemporaryDirectory() as elsewhere:
+            done = subprocess.run([sys.executable, str(root / AUDIT_HOME)], cwd=elsewhere, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        runs.append((done.returncode, done.stdout.splitlines(), shutil.which("codespell") is not None, True, (done.stderr or done.stdout).strip()[-200:]))
+        # The interpreter is this one and the module is this file's own copy.
+        asked = subprocess.run([sys.executable, "-c", SPELLING_ASKED], cwd=root, env=fixture_env(PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return runs, asked.stdout.strip() or asked.stderr.strip()[-300:]
+
+
+def clean_misspelled() -> tuple[str, ...]:
+    """Where the clean project's first misspelling is advised, in the pass's own order: the readme, and the files of the reach table the pass reads."""
+    return ("README.md:5", *(f"{rel}:1" for rel, read in SPELLING_REACH if read))
+
+
+def clean_said(spelled: bool, remote: bool) -> list[str]:
+    """What a run over the clean project is to print, line for line: the checks that had nothing to run on, the workflow's own among them where the repository names no remote, the advice, with the spelling pass's where the speller is on the path, and the closing words."""
+    unrun = [
+        "check_upstream did not run: docs/UPSTREAM.md is absent from this tree",
+        "check_dispositions did not run: docs/inherited is absent from this tree",
+        "check_template_copies did not run: docs/inherited is absent from this tree",
+        "check_reviews did not run: docs/reviews is absent from this tree",
+        "check_path_menu did not run: docs/PASSES.md is absent from this tree",
+        "advise_shallow_reads did not run: docs/reviews is absent from this tree",
+        "advise_custom_chains did not run: docs/reviews is absent from this tree",
+        "check_arrows did not run: docs/arrows is absent from this tree",
+        "check_pins did not run: docs/claims is absent from this tree",
+        *([] if spelled else ["advise_spelling did not run: codespell is not on PATH; the arrows' development dependencies carry it, or pipx install codespell"]),
+        *([] if remote else ["the workflow did not run: this repository names no remote, so its landed-branches step, the one check beyond the gate's commands it carries, ran nowhere"]),
+    ]
+    advice = ["README.md:3: inflated vocabulary or weasel attribution, 'delve'; the verdict is review's", "docs/INVARIANTS.md:5: held by review alone, so nothing decides it; Planted claim held by review."]
+    if spelled:
+        advice += [f"{place}: reciever ==> receiver; correct it, or name a real term of the domain in .codespellignore, one word per line" for place in clean_misspelled()]
+    return [
+        f"{len(unrun)} check(s) did not run on this tree, each named with what it needs:",
+        *(f"  {line}" for line in unrun),
+        f"advisory, {len(advice)} item(s), decides nothing and gates nothing:",
+        *(f"  {line}" for line in advice),
+        "The inquiry agrees with its own rules.",
+    ]
+
+
+def spelling_asked(answer: str) -> str:
+    """What is wrong with the answer of a copy asked for the spelling pass's paths and runs in the clean project, or nothing: the paths stand in their order, hold each file the pass reads and none it passes over, and, where a speller stands on the path, every run length gives the same advice, the first misspelling once in each file that holds it."""
+    try:
+        paths, said = ast.literal_eval(answer)
+    except (SyntaxError, ValueError):
+        return f"the copy asked as a module answered {answer[-200:]!r}"
+    held = {rel: rel in paths for rel in (*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED, "README.md", "scripts/PLANTED-UNTRACKED.txt")}
+    due = dict(SPELLING_REACH) | {SPELLING_TURNED: False, "README.md": True, "scripts/PLANTED-UNTRACKED.txt": False}
+    if paths != sorted(paths) or held != due:
+        return f"the paths the spelling pass reads were {paths}, where they stand in their order and hold {sorted(rel for rel, read in due.items() if read)} and none of {sorted(rel for rel, read in due.items() if not read)}"
+    wanted = [f"{place}: reciever ==> receiver" for place in clean_misspelled()]
+    cut = {limit: [line.split(";", 1)[0] for line in advice] for limit, advice in said.items()}
+    if shutil.which("codespell") is None:
+        return ""
+    if len(cut) != 2 or any(advice != wanted for advice in cut.values()):
+        return f"with its runs cut at {sorted(cut)} characters the spelling pass advised {cut}, where {wanted} was due at its own limit and at half the paths' length"
+    return ""
+
+
+def prove_clean_project() -> int:
+    """A copy of this audit over a made-up project that every check passes ends clean and prints, line for line, the checks that had nothing to run on, its advice, and the closing words, so a path the ignore file holds raises nothing where a living document names it, a file declared generated, in either way the attribute is written, raises nothing and is advised nothing whatever it carries, and a ledger row of each rung is taken; of the misspellings it advises of the one a tracked file holds, in each file the spelling pass reads and in none it passes over, under a hidden name, under a name of its skip list or where the tracked path is a folder on disk, and of neither the one the project's own list of terms names nor the one in a file git does not track; run again where the path holds no speller, it names the spelling pass as not run and advises of no spelling, and once more where the repository names a remote, it no longer names the workflow as not run; started from another folder, it reads its own tree and says the same; the paths the spelling pass reads stand in their order; and where a speller stands on the path, the pass advises the same whether its runs are cut at its own limit or at half the paths' length."""
+    runs, answer = clean_runs()
+    failures = 0
+    for status, said, spelled, remote, tail in runs:
+        due = clean_said(spelled, remote)
+        if status != 0 or said != due:
+            failures += broken(f"over a made-up project that every check passes, the run ended with status {status} and said {[line for line in said if line not in due][:3] or tail} beyond what was due, and left unsaid {[line for line in due if line not in said][:3]}")
+    wrong = spelling_asked(answer)
+    return failures + (broken(wrong) if wrong else 0)
+
+
+# What a folder that holds nothing but the audit and a guide is told did not run, each line written out, so a need
+# dropped from the audit's own list is missed here.
+BARE_UNRUN = (
+    "check_state did not run: STATE.md is absent from this tree",
+    "check_upstream did not run: docs/UPSTREAM.md is absent from this tree",
+    "check_invariants did not run: docs/INVARIANTS.md is absent from this tree",
+    "check_dispositions did not run: docs/inherited is absent from this tree",
+    "check_template_copies did not run: docs/inherited is absent from this tree",
+    "check_reviews did not run: docs/reviews is absent from this tree",
+    "check_path_menu did not run: docs/PASSES.md is absent from this tree",
+    "advise_shallow_reads did not run: docs/reviews is absent from this tree",
+    "advise_custom_chains did not run: docs/reviews is absent from this tree",
+    "check_bibliography did not run: docs/BIBLIOGRAPHY.md is absent from this tree",
+    "advise_standing did not run: docs/BIBLIOGRAPHY.md is absent from this tree",
+    "check_arrows did not run: docs/arrows is absent from this tree",
+    "check_pins did not run: docs/claims is absent from this tree",
+    "check_record_links did not run: docs is absent from this tree",
+    "check_action_pins did not run: .github/workflows is absent from this tree",
+    "check_stale_branches did not run: no local branch named main",
+    "the workflow did not run: this repository names no remote",
+)
+
+
+def prove_red_exit() -> int:
+    """A copy of this audit over a folder that holds nothing else but a guide, in no repository, names what the folder lacks, with each check that had nothing to run on and what it needs and with the path the guide names, which git is not there to call ignored, and ends with a failing status, which is all a workflow reads of a run."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        (root / "AGENTS.md").write_bytes(b"# Planted\n\nNames `scripts/GHOST-PLANTED.md` in passing.\n")
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    said = done.stdout.splitlines()
+    failures = expect_finding(said, "README.md: missing living document", "a folder that holds no readme")
+    failures += expect_finding(said, "AGENTS.md:3: names `scripts/GHOST-PLANTED.md`, which does not exist", "a path named in a folder no repository holds")
+    failures += sum(expect_finding(said, f"  {line}", "a folder that holds nothing a check needs") for line in BARE_UNRUN)
+    if any("codespell is not on PATH" in line for line in said) != (shutil.which("codespell") is None):
+        failures += broken("the spelling pass was named as not run where the speller is on the path, or not named where it is not")
+    if sum(line.startswith("  ") and " did not run" in line for line in said) != len(BARE_UNRUN) + (shutil.which("codespell") is None) or not any(line.endswith("check(s) did not run on this tree, each named with what it needs:") for line in said):
+        failures += broken(f"over a folder that holds nothing but the audit, the checks named as not run were {[line.strip() for line in said if ' did not run' in line]}")
+    if done.returncode != 1 or "Traceback" in done.stderr or "problem(s)." not in done.stdout:
+        failures += broken(f"over a folder that holds nothing but the audit, the run ended with status {done.returncode} and said {(done.stderr or done.stdout).strip()[-160:]!r}")
+    return failures
+
+
+def prove_branch_edges() -> int:
+    """In a repository of the proof's own making, a copy of this audit names the one branch main already holds that no working tree has checked out, and leaves alone main itself, a branch ahead of main and a merged branch that a second working tree holds."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch) / "repository"
+        (root / AUDIT_HOME).parent.mkdir(parents=True)
+        (root / AUDIT_HOME).write_bytes(Path(__file__).read_bytes())
+        fixture_git(root, "init", "-q", "-b", "main")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        fixture_commit(root)
+        for name in ("landed", "held"):
+            fixture_git(root, "branch", name, "main")
+        fixture_git(root, "checkout", "-q", "-b", "work")
+        (root / "note.txt").write_bytes(b"ahead of main\n")
+        fixture_commit(root)
+        fixture_git(root, "branch", "ahead", "work")
+        fixture_git(root, "worktree", "add", "-q", str(Path(scratch) / "second"), "held")
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    merged = " is already merged into main"
+    named = sorted(line.split(merged, 1)[0] for line in done.stdout.splitlines() if merged in line)
+    if named == ["branch landed"]:
+        return 0
+    return broken(f"of a merged branch, a merged one a second working tree holds, one ahead of main and main itself, the audit named {named or (done.stderr or done.stdout).strip()[-160:]} as landed and left behind, where the merged one alone is")
+
+
+def splice_points() -> list[tuple[str, str, list[tuple[int, str]]]]:
+    """Each point of the colon advice as its name, a record's prose and the clauses due, each with its line."""
+    long = " ".join(["word"] * 79 + ["words"])
+    wrapped = "The clause begins on this line and ends on the next"
+    neighbors = (
+        "# A heading\nfirst splice clause: lower case follows.\n| a | b |\nsecond splice clause: lower case follows.\n"
+        "Status: Accepted\nthird splice clause: lower case follows.\nDate: 2026-01-01\nfourth splice clause: lower case follows.\n"
+    )
+    items = "- first bullet has words\n- second bullet clause: lower case follows\n* third bullet clause: lower case follows\n"
+    return [
+        ("a clause of three words", "three word clause: lower case follows.\n", [(1, "three word clause")]),
+        ("a clause of two", "two words: lower case follows.\n", []),
+        ("a clause before a capital", "three word clause: Upper case follows.\n", []),
+        ("a clause after a full stop", "One sentence stands here. Then a label: lower case follows.\n", [(1, "Then a label")]),
+        ("a clause after an exclamation mark", "Stop right here! Then a label: lower case follows.\n", [(1, "Then a label")]),
+        ("a clause after a question mark", "Why stop here? Then a label: lower case follows.\n", [(1, "Then a label")]),
+        ("a clause after a bold label", "- **A label.** The clause that follows: lower case follows.\n", [(1, "The clause that follows")]),
+        ("a clause after a bold word", "**Bold** three more words: lower case follows.\n", [(1, "three more words")]),
+        ("a clause behind an earlier colon", "Note: Three more words: lower case follows.\n", []),
+        ("a clause of four hundred characters", f"{long}: lower case follows.\n", [(1, long[-40:])]),
+        ("a clause on the first line of two", "three word clause: lower case follows\nand the sentence wraps on.\n", [(1, "three word clause")]),
+        ("a clause wrapped over two lines", wrapped.replace(" and ends", " and\nends") + ": lower case follows.\n", [(2, wrapped[-40:])]),
+        ("a clause inside a fence", "```text\nthree word clause: lower case follows.\n```\n", []),
+        ("clauses under a heading, a table's row and the two lines a record opens with", neighbors, [(2, "first splice clause"), (4, "second splice clause"), (6, "third splice clause"), (8, "fourth splice clause")]),
+        ("clauses in list items", items, [(2, "second bullet clause"), (3, "third bullet clause")]),
+        ("a clause of two words below a blank line, which only the paragraph above would lengthen", "Three words stand here\n\nand then: lower case follows.\n", []),
+        ("a clause of two words below a heading, which only the line above the heading would lengthen", "Three words stand here\n# A heading\nand then: lower case follows.\n", []),
+    ]
+
+
+def prove_splice_points() -> int:
+    """Each point of the colon advice, read without a run from prose of the proof's own making, gives its clauses at their lines and no other: where a clause may open, what it may hold, how long it may run and how much of it is quoted, and the lines that are no prose or that open a block of their own."""
+    failures = 0
+    for name, text, due in splice_points():
+        found = splice_candidates(text)
+        if found != due:
+            failures += broken(f"the splice point {name!r} gave {found or 'nothing'}, where {due or 'nothing'} was due")
+    return failures
+
+
+POINT_PAGE = "docs/PLANTED.md"
+
+
+def form_points() -> list[tuple[str, str, list[int]]]:
+    """Each point of the form advice as its name, a document's text and the lines of the paragraphs due an advice, each of eight references."""
+    names = [f"`planted_{n}`" for n in range(8)]
+    links = [f"[{letter}]({letter}.md)" for letter in "abcdefg"]
+    eight, seven = " ".join(names), " ".join(names[:7])
+    marked = f"| {eight} |\n# {eight}\n> {eight}\n* {eight}\n- {eight}\n1. {eight}\n"
+    return [
+        ("eight names in a paragraph", f"The paragraph names {eight} here.\n", [1]),
+        ("seven names", f"The paragraph names {seven} here.\n", []),
+        ("eight links, two with a comma alone between them and one with no words", f"The paragraph links {' '.join(links[:5])} {links[5]},{links[6]} [](h.md) here.\n", [1]),
+        ("seven names and an empty pair of marks", f"The paragraph names {seven} `` here.\n", []),
+        ("seven links and a link with no path", f"The paragraph links {' '.join(links)} [h]() here.\n", []),
+        ("seven links and a link with a space in its path", f"The paragraph links {' '.join(links)} [h](h h.md) here.\n", []),
+        ("eight names in a table's row, a heading, a quote, a list item under either mark and a numbered item", marked, []),
+        ("eight names inside a fence", f"```text\n{eight}\n```\n", []),
+        ("eight names on the second line of a paragraph", f"The paragraph opens here\nand names {eight} on its second line.\n", [1]),
+        ("eight names in a last paragraph that no line break closes", f"A first paragraph.\n\nThe last paragraph names {eight} here.", [3]),
+    ]
+
+
+def prove_form_points() -> int:
+    """Each point of the form advice, read without a run from a text of the proof's own making, advises of a paragraph of eight references at the line it opens on and of no other: what counts as a reference, and the lines that are no prose."""
+    failures = 0
+    for name, text, due in form_points():
+        advice: list[str] = []
+        advise_dense_paragraphs(advice, POINT_PAGE, text)
+        wanted = [f"{POINT_PAGE}:{line}: this paragraph names 8 references; " for line in due]
+        if len(advice) != len(wanted) or not all(said.startswith(start) for said, start in zip(advice, wanted, strict=False)):
+            failures += broken(f"the form point {name!r} was advised {advice or 'nothing'}, where {wanted or 'nothing'} was due")
+    return failures
+
+
+# The proof of the records the colon advice reads keeps its project in a folder of a repository of its own making.
+# Main holds two records, the branch brings two more and a record of another project, and on disk one of main's is
+# changed, one of the branch's is gone, and a record, an inherited record and a flat document stand in no commit.
+SPLICED = "three word clause: lower case follows."
+def unlanded_said(project: Path) -> list[str]:
+    """The records a copy of this audit, run in one planted project, advises of a colon, each by its path and line."""
+    # The interpreter is this one and the script is this file's own copy.
+    done = subprocess.run([sys.executable, AUDIT_HOME], cwd=project, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line.strip().split(": the colon after", 1)[0] for line in done.stdout.splitlines() if "opens a lowercase clause" in line)
+
+
+def unlanded_first(root: Path) -> list[str]:
+    """What is advised in a repository whose main is a local branch: the record the branch brings, the one in no commit and the one of main's that the working tree changed."""
+    decisions = "seat/docs/decisions/"
+    landed = {f"seat/{AUDIT_HOME}": Path(__file__).read_bytes(), decisions + "0001-planted-landed.md": history_record("0001", "Planted landed", SPLICED), decisions + "0004-planted-quiet.md": history_record("0004", "Planted quiet", SPLICED)}
+    brought = {decisions + "0002-planted-on-branch.md": history_record("0002", "Planted on branch", SPLICED), decisions + "0005-planted-gone.md": history_record("0005", "Planted gone", SPLICED), "other/docs/decisions/0009-planted-elsewhere.md": history_record("0009", "Planted elsewhere", SPLICED)}
+    on_disk = {
+        decisions + "0001-planted-landed.md": history_record("0001", "Planted landed", SPLICED, "A line more."),
+        decisions + "0003-planted-untracked.md": history_record("0003", "Planted untracked", SPLICED),
+        "seat/docs/inherited/0001-planted-inherited.md": history_record("0001", "Planted inherited", SPLICED),
+        "seat/docs/PLANTED-FLAT.md": f"# Planted\n\n{SPLICED}\n".encode(),
+        "seat/notes/planted/spliced.md": f"{SPLICED}\n".encode(),
+    }
+    fixture_git(root, "init", "-q", "-b", "main")
+    fixture_git(root, "config", "core.autocrlf", "false")
+    for files in (landed, brought, on_disk):
+        if files is brought:
+            fixture_git(root, "checkout", "-q", "-b", "work")
+        for rel, data in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        if files is not on_disk:
+            fixture_commit(root)
+    (root / decisions / "0005-planted-gone.md").unlink()
+    return unlanded_said(root / "seat")
+
+
+def unlanded_second(origin: Path, clone: Path) -> list[str]:
+    """What is advised in a clone that holds main as the remote's branch alone: the record its own branch brings."""
+    decisions = "seat/docs/decisions/"
+    fixture_git(origin, "init", "-q", "-b", "main")
+    fixture_git(origin, "config", "core.autocrlf", "false")
+    for rel, data in ((f"seat/{AUDIT_HOME}", Path(__file__).read_bytes()), (decisions + "0001-planted-landed.md", history_record("0001", "Planted landed", SPLICED))):
+        (origin / rel).parent.mkdir(parents=True, exist_ok=True)
+        (origin / rel).write_bytes(data)
+    fixture_commit(origin)
+    fixture_git(origin, "-c", "core.autocrlf=false", "clone", "-q", origin.as_uri(), str(clone))
+    fixture_git(clone, "checkout", "-q", "-b", "work")
+    fixture_git(clone, "branch", "-q", "-D", "main")
+    (clone / decisions / "0002-planted-on-branch.md").write_bytes(history_record("0002", "Planted on branch", SPLICED))
+    fixture_commit(clone)
+    return unlanded_said(clone / "seat")
+
+
+def prove_unlanded_advice() -> int:
+    """A copy of this audit, in a repository of the proof's own making, advises of a colon in the records main does not hold yet, one a branch brings, one in no commit and one the working tree changed, and in no record main holds unchanged, no inherited record, no flat document, no file outside docs/, no record of another project and no record the tree has lost; where main is the remote's branch alone, it is read from there."""
+    with tempfile.TemporaryDirectory() as scratch:
+        first = Path(scratch) / "first"
+        origin = Path(scratch) / "origin"
+        first.mkdir()
+        origin.mkdir()
+        said = (unlanded_first(first), unlanded_second(origin, Path(scratch) / "clone"))
+    due = ([f"docs/decisions/{name}:8" for name in ("0001-planted-landed.md", "0002-planted-on-branch.md", "0003-planted-untracked.md")], ["docs/decisions/0002-planted-on-branch.md:8"])
+    if said == due:
+        return 0
+    return broken(f"of the records main does not hold yet, the audit advised {said[0] or 'nothing'} where main is a local branch and {said[1] or 'nothing'} where it is the remote's alone, and {due[0]} and {due[1]} were due")
+
+
+# The points of the rules that read a living document's text for what it points at: a relative link, a record's
+# citation and a path in backticks. The desk is a folder of the proof's own making that holds a page a link may
+# resolve to and the records a page may cite, each with the heading its point needs, among them a file named past a
+# record's ending and one with no name after its number. A point is the text of one page and the findings due of
+# it, each by the words it opens with after the page's own name.
+REFERENCE_PAGE = "docs/PLANTED.md"
+REFERENCE_DESK: dict[str, str] = {
+    "docs/REAL.md": "# Real\n",
+    "docs/decisions/0001-planted-title.md": "# 0001. Planted title\n",
+    "docs/inherited/0002-planted-inherited.md": "# 0002. Inherited title\n",
+    "docs/claims/0003-planted-claim.md": "# 0003. Claim title\n",
+    "docs/decisions/0004-planted-two-sentences.md": "# 0004. First part. Second part\n",
+    "docs/decisions/0005-planted-2nd-title.md": "# 0005. Second title\n",
+    "docs/decisions/0006-planted-untitled.md": "# Untitled\n",
+    "docs/decisions/0007-planted-headless.md": "Planted. No heading opens this record.\n",
+    "docs/decisions/0008-.md": "# 0008. Nameless title\n",
+    "docs/decisions/0009-planted-backup.md.txt": "# 0009. Backup title\n",
+    "docs/decisions/0010-planted-spaced.md": "  # 0010. Spaced title  \n\nA second line.\n",
+}
+REFERENCE_POINTS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("a page that names, links and cites nothing", "# Planted\n\nA planted line.\n", ()),
+    ("a link that resolves", "See [it](REAL.md) here.\n", ()),
+    ("a link that does not", "See [it](NOWHERE.md) here.\n", ("1: links to NOWHERE.md, which does not resolve",)),
+    ("the same below a first line that is blank", "\nSee [it](NOWHERE.md) here.\n", ("2: links to NOWHERE.md, which does not resolve",)),
+    ("the same with no words in its brackets", "See [](NOWHERE.md) here.\n", ("1: links to NOWHERE.md, which does not resolve",)),
+    ("the same inside a code span", "See `[it](NOWHERE.md)` here.\n", ()),
+    ("the same inside a fenced block, and one below the block", "```text\n[it](NOWHERE.md)\n```\n\nSee [it](NOWHERE.md) here.\n", ("5: links to NOWHERE.md, which does not resolve",)),
+    ("a link with a title after its path", "See [it](NOWHERE.md \"A title\") here.\n", ()),
+    ("an address, a secure address and a mail address", "See [one](http://example.invalid/page), [two](https://example.invalid/page) and [three](mailto:planted@example.invalid) here.\n", ()),
+    ("a link to a part of its own page", "See [it](#a-part) here.\n", ()),
+    ("a link to a part of a page that is there", "See [it](REAL.md#a-part) here.\n", ()),
+    ("a link to a part of a page that is not", "See [it](NOWHERE.md#a-part) here.\n", ("1: links to NOWHERE.md#a-part, which does not resolve",)),
+    ("a link to a folder that is there", "See [the records](decisions/) here.\n", ()),
+    ("a link up and down again", "See [it](../docs/REAL.md) here.\n", ()),
+    ("two links on one line, the second dead", "See [one](REAL.md) and [two](NOWHERE.md) here.\n", ("1: links to NOWHERE.md, which does not resolve",)),
+    ("two dead links with a comma alone between them", "See [one](NOWHERE.md),[two](NOWHERE-TWO.md) here.\n", ("1: links to NOWHERE.md, which does not resolve", "1: links to NOWHERE-TWO.md, which does not resolve")),
+    ("a citation without the title", "See [the record](decisions/0001-planted-title.md) here.\n", ("1: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("a citation with it", "See [record 0001, Planted title](decisions/0001-planted-title.md) here.\n", ()),
+    ("one without it below a first line that is blank", "\nSee [the record](decisions/0001-planted-title.md) here.\n", ("2: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("the title on another line of the paragraph", "See [the record](decisions/0001-planted-title.md) here.\nIts title is Planted title.\n", ()),
+    ("the title in the paragraph after", "See [the record](decisions/0001-planted-title.md) here.\n\nIts title is Planted title.\n", ("1: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("the title in a paragraph parted by a line of spaces alone", "See [the record](decisions/0001-planted-title.md) here.\n   \nIts title is Planted title.\n", ("1: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("the path named in prose above the citation", "The file decisions/0001-planted-title.md is cited below.\n\nSee [the record](decisions/0001-planted-title.md) here.\n", ("3: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("a citation of a section of the record", "See [the record](decisions/0001-planted-title.md#context) here.\n", ("1: cites 0001 without its title; a citation carries the number and the title, Planted title",)),
+    ("a citation into the inherited folder", "See [the record](inherited/0002-planted-inherited.md) here.\n", ("1: cites 0002 without its title; a citation carries the number and the title, Inherited title",)),
+    ("a citation into a folder of claims", "See [the claim](claims/0003-planted-claim.md) here.\n", ("1: cites 0003 without its title; a citation carries the number and the title, Claim title",)),
+    ("half of a title of two sentences", "See [record 0004, First part](decisions/0004-planted-two-sentences.md) here.\n", ("1: cites 0004 without its title; a citation carries the number and the title, First part. Second part",)),
+    ("a record whose name holds a digit", "See [the record](decisions/0005-planted-2nd-title.md) here.\n", ("1: cites 0005 without its title; a citation carries the number and the title, Second title",)),
+    ("a record whose heading is out of form", "See [the record](decisions/0006-planted-untitled.md) here.\n", ()),
+    ("a record that opens with no heading", "See [the record](decisions/0007-planted-headless.md) here.\n", ()),
+    ("a file with no name after its number", "See [the record](decisions/0008-.md) here.\n", ()),
+    ("a file named past a record's ending", "See [the record](decisions/0009-planted-backup.md.txt) here.\n", ()),
+    ("a record that is not there", "See [the record](decisions/0099-planted-ghost.md) here.\n", ("1: links to decisions/0099-planted-ghost.md, which does not resolve",)),
+    ("a record whose heading stands among spaces", "See [the record](decisions/0010-planted-spaced.md) here.\n", ("1: cites 0010 without its title; a citation carries the number and the title, Spaced title",)),
+    ("a record whose heading stands among spaces, with its title", "See [record 0010, Spaced title](decisions/0010-planted-spaced.md) here.\n", ()),
+    ("two citations in one paragraph, the second without its title", "See [record 0001, Planted title](decisions/0001-planted-title.md) and [another](decisions/0005-planted-2nd-title.md) here.\n", ("1: cites 0005 without its title; a citation carries the number and the title, Second title",)),
+    ("a path the tree does not hold", "Names `docs/GHOST-PLANTED.md` here.\n", ("1: names `docs/GHOST-PLANTED.md`, which does not exist",)),
+    ("the same below a first line that is blank", "\nNames `docs/GHOST-PLANTED.md` here.\n", ("2: names `docs/GHOST-PLANTED.md`, which does not exist",)),
+    ("the same between doubled marks", "Names ``docs/GHOST-PLANTED.md`` here.\n", ("1: names `docs/GHOST-PLANTED.md`, which does not exist",)),
+    ("the same behind a dot and a slash", "Names `./docs/GHOST-PLANTED.md` here.\n", ("1: names `./docs/GHOST-PLANTED.md`, which does not exist",)),
+    ("the same behind a slash", "Names `/docs/GHOST-PLANTED.md` here.\n", ("1: names `/docs/GHOST-PLANTED.md`, which does not exist",)),
+    ("a path the tree holds, a folder it holds named with its slash and without", "Names `docs/REAL.md`, `docs/decisions/` and `docs/decisions` here.\n", ()),
+    ("a folder the tree does not hold, named with its slash", "Names `docs/ghosts/` here.\n", ("1: names `docs/ghosts/`, which does not exist",)),
+    ("a path in no folder the tree knows", "Names `elsewhere/GHOST-PLANTED.md` here.\n", ()),
+    ("a bare name", "Names `GHOST-PLANTED.md` here.\n", ()),
+    ("a path with a space in it", "Names `docs/GHOST PLANTED.md` here.\n", ()),
+    ("paths with a placeholder, a star, a brace, a dollar, a bar, a backslash, an equals sign or a quote in them", "Names `docs/<planted>.md`, `docs/*.md`, `docs/{a,b}.md`, `docs/$PLANTED.md`, `docs/a|b.md`, `docs/a\\b.md`, `docs/a=b.md`, `docs/\"a\".md` and `docs/'a'.md` here.\n", ()),
+    ("a path with an address's mark in it", "Names `docs/planted://ghost` here.\n", ()),
+    ("two paths on one line that the tree does not hold", "Names `docs/GHOST-PLANTED.md` and `docs/GHOST-TWO.md` here.\n", ("1: names `docs/GHOST-PLANTED.md`, which does not exist", "1: names `docs/GHOST-TWO.md`, which does not exist")),
+)
+# A desk where a dead link stands in every kind of file: the guide, a flat document, a manifest, three records of
+# the project's own, one of them a folder deeper, an inherited record, and two files that are no markdown. Below it,
+# the files whose links the audit holds, in its order, and what each rule is due to say of the desk.
+LINKED_DESK: dict[str, str] = {
+    "AGENTS.md": "# Planted guide\n\nSee [nothing](docs/NOWHERE.md) here.\n",
+    "docs/REAL.md": "# Real\n",
+    "docs/FLAT.md": "# Flat\n\nSee [nothing](NOWHERE.md) here.\n",
+    "docs/NOTES.txt": "See [nothing](NOWHERE.md) here.\n",
+    "docs/arrows/planted.md": "# Arrow: planted\n\nSee [nothing](../NOWHERE.md) here.\n",
+    "docs/decisions/0001-planted-links.md": "# 0001. Planted links\n\nSee [the page](../REAL.md) and [nothing](../NOWHERE.md) here.\n",
+    "docs/decisions/NOTES.txt": "See [nothing](../NOWHERE.md) here.\n",
+    "docs/claims/0002-planted-links.md": "# 0002. Planted links\n\nSee `[nothing](../NOWHERE.md)` in a span, and [nothing](../NOWHERE.md#a-part) here.\n",
+    "docs/reviews/2026-01-01-planted-pass.md": "# Planted pass\n\n\nSee [nothing](../NOWHERE.md) here.\n",
+    "docs/reviews/deeper/2026-01-01-planted-deeper.md": "# Planted deeper\n\nSee [nothing](../../NOWHERE.md) here.\n",
+    "docs/inherited/0003-planted-links.md": "# 0003. Planted links\n\nSee [nothing](../NOWHERE.md) here.\n",
+}
+LINK_BEARERS: tuple[str, ...] = (
+    "AGENTS.md",
+    "docs/FLAT.md",
+    "docs/REAL.md",
+    "docs/arrows/planted.md",
+    "docs/claims/0002-planted-links.md",
+    "docs/decisions/0001-planted-links.md",
+    "docs/reviews/2026-01-01-planted-pass.md",
+    "docs/reviews/deeper/2026-01-01-planted-deeper.md",
+)
+RECORD_LINKS_DUE: tuple[str, ...] = (
+    "docs/claims/0002-planted-links.md:3: links to ../NOWHERE.md#a-part, which does not resolve",
+    "docs/decisions/0001-planted-links.md:3: links to ../NOWHERE.md, which does not resolve",
+    "docs/reviews/2026-01-01-planted-pass.md:4: links to ../NOWHERE.md, which does not resolve",
+    "docs/reviews/deeper/2026-01-01-planted-deeper.md:3: links to ../../NOWHERE.md, which does not resolve",
+)
+LIVING_LINKS_DUE: tuple[str, ...] = (
+    "AGENTS.md:3: links to docs/NOWHERE.md, which does not resolve",
+    "docs/FLAT.md:3: links to NOWHERE.md, which does not resolve",
+    "docs/arrows/planted.md:3: links to ../NOWHERE.md, which does not resolve",
+)
+# A desk that is a repository of its own: an ignore file written with carriage returns and a blank line, which
+# covers a folder at the root, a folder under docs/ and a file there, and one document added to the index; and
+# beside them on the disk, written after the add, a guide and three records that name and link what the ignore
+# file covers, what the tree lacks, and one file outside the tree, with one covered file that lies on the disk.
+WITHHELD_HELD: dict[str, str] = {
+    ".gitignore": "kept-out/\r\n\r\ndocs/planted-covered/\r\ndocs/planted-covered.json\r\n",
+    "docs/REAL.md": "# Real\n",
+}
+WITHHELD_LOOSE: dict[str, str] = {
+    "AGENTS.md": "# Planted guide\n\nNames `docs/planted-ghost/`, `docs/planted-covered/` and `docs/planted-covered.json` in passing,\nand links [a run](kept-out/run.json), [a kept run](kept-out/here.json) and [nothing](docs/NOWHERE.md).\n",
+    "kept-out/here.json": "{}\n",
+    "docs/decisions/0001-planted-withheld.md": "# 0001. Planted withheld\n\nSee [a run](../../kept-out/run.json), [the same run](../../kept-out/run.json) and [nothing](../NOWHERE.md) here.\n",
+    "docs/claims/0002-planted-outside.md": "# 0002. Planted outside\n\nSee [a run](../../kept-out/other.json) and [a file outside the tree](../../../planted-outside-the-desk.md) here.\n",
+    "docs/inherited/0003-planted-withheld.md": "# 0003. Planted withheld\n\nSee [a run](../../kept-out/inherited.json) here.\n",
+}
+WITHHELD_ASKED: tuple[str, ...] = ("docs/planted-covered/", "docs/planted-ghost/", "docs/planted-covered.json", "docs/REAL.md", "kept-out/run.json")
+WITHHELD_LIVING_DUE: tuple[str, ...] = (
+    "AGENTS.md:4: links to docs/NOWHERE.md, which does not resolve",
+    "AGENTS.md:3: names `docs/planted-ghost/`, which does not exist",
+)
+WITHHELD_RECORDS_DUE: tuple[str, ...] = (
+    "docs/claims/0002-planted-outside.md:3: links to ../../../planted-outside-the-desk.md, which does not resolve",
+    "docs/decisions/0001-planted-withheld.md:3: links to ../NOWHERE.md, which does not resolve",
+)
+WITHHELD_LINES: tuple[str, ...] = (
+    "check_record_links did not run on `kept-out/run.json` for AGENTS.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "check_record_links did not run on `kept-out/here.json` for AGENTS.md: the ignore file keeps it outside the tree, which no checkout can vouch for; present on this machine",
+    "check_record_links did not run on `../../kept-out/other.json` for docs/claims/0002-planted-outside.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "check_record_links did not run on `../../kept-out/run.json` for docs/decisions/0001-planted-withheld.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+    "check_record_links did not run on `../../kept-out/run.json` for docs/decisions/0001-planted-withheld.md: the ignore file keeps it outside the tree, which no checkout can vouch for; absent from this machine",
+)
+WITHHELD_COVERED: tuple[str, ...] = ("docs/planted-covered.json", "docs/planted-covered/", "kept-out/run.json")
+
+
+def prove_reference_points() -> int:
+    """Each point of the rules that read a living document's links, its citations of records and the paths it names, read without a run from one page on a desk of the proof's own making, raises its findings at their own lines and no other."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch, no_other_repository():
+        desk = desk_of(scratch, REFERENCE_DESK)
+        for name, text, due in REFERENCE_POINTS:
+            (desk / REFERENCE_PAGE).write_text(text, encoding="utf-8", newline="\n")
+            problems: list[str] = []
+            check_references(problems, desk)
+            said = [problem.removeprefix(f"{REFERENCE_PAGE}:") for problem in problems]
+            if not read_as(said, due):
+                failures += broken(f"of {name} the rules for a document's references said {said or 'nothing'}, where {list(due) or 'nothing'} was due")
+    return failures
+
+
+def prove_link_bearers() -> int:
+    """Of a desk of the proof's own making where a dead link stands in every kind of file, the audit holds the links of the living documents and of the project's own records and of no other file: a record's dead link is named by the rule for records, a living document's by the rule for references, and an inherited record's, a manifest's as a record and a file's that is no markdown by neither."""
+    with tempfile.TemporaryDirectory() as scratch, no_other_repository():
+        desk = desk_of(scratch, LINKED_DESK)
+        bearers = tuple(rel for rel, _ in link_bearing(desk))
+        records: list[str] = []
+        check_record_links(records, desk)
+        living: list[str] = []
+        check_references(living, desk)
+    failures = 0
+    if bearers != LINK_BEARERS:
+        failures += broken(f"the files whose links the audit holds were read as {bearers}, where {LINK_BEARERS} was due")
+    if not read_as(records, RECORD_LINKS_DUE):
+        failures += broken(f"of the records' dead links the rule said {records or 'nothing'}, where {list(RECORD_LINKS_DUE)} was due")
+    if not read_as(living, LIVING_LINKS_DUE):
+        failures += broken(f"of the living documents' dead links the rule said {living or 'nothing'}, where {list(LIVING_LINKS_DUE)} was due")
+    return failures
+
+
+def prove_withheld_points() -> int:
+    """On a desk of the proof's own making that is a repository of its own, whose ignore file is written with carriage returns and a blank line, a link whose target that file covers is no dead link, in a living document and in a record, and is named as a check not run, present or absent, once for each time it is written and never for an inherited record; a path the file covers is named for nothing and a folder the tree lacks is still named where a document names it with its slash or a claim records it; the folders are told apart when git is asked in one call, and a call git refuses whole, for a path outside the tree, is asked again path by path."""
+    with tempfile.TemporaryDirectory() as outer, no_other_repository():
+        desk = desk_of(str(Path(outer) / "desk"), WITHHELD_HELD)
+        fixture_git(desk, "init", "-q")
+        fixture_git(desk, "add", "-A")
+        desk_of(str(desk), WITHHELD_LOOSE)
+        living: list[str] = []
+        check_references(living, desk)
+        records: list[str] = []
+        check_record_links(records, desk)
+        withheld = tuple(withheld_links(desk))
+        covered = tuple(sorted(ignored_many(list(WITHHELD_ASKED), desk)))
+        none = ignored_many([], desk)
+        recorded: list[str] = []
+        check_recorded(recorded, "the claim", "one paid run, preserved as `docs/planted-ghost-runs/` and `docs/planted-covered/`.", desk)
+    failures = 0
+    if not read_as(recorded, ("the claim: recorded evidence names `docs/planted-ghost-runs/`, which the tree does not hold",)):
+        failures += broken(f"of a recorded folder the tree lacks and one the ignore file covers the rule said {recorded or 'nothing'}, where the first alone was due")
+    if not read_as(living, WITHHELD_LIVING_DUE):
+        failures += broken(f"of a guide that names and links what the ignore file covers the rules said {living or 'nothing'}, where {list(WITHHELD_LIVING_DUE)} was due")
+    if not read_as(records, WITHHELD_RECORDS_DUE):
+        failures += broken(f"of records that link what the ignore file covers the rule said {records or 'nothing'}, where {list(WITHHELD_RECORDS_DUE)} was due")
+    if withheld != WITHHELD_LINES:
+        failures += broken(f"the links named as not run were {withheld or 'none'}, where {WITHHELD_LINES} was due")
+    if covered != WITHHELD_COVERED or none:
+        failures += broken(f"asked in one call, the ignore file was read to cover {covered} and, of no path at all, {none or 'nothing'}, where {WITHHELD_COVERED} and nothing were due")
+    return failures
+
+
+# The words of an ignore file, or none where the tree holds no such file, and what the rule for the working-tree
+# folders is then due to name as missing, nothing where both stand on lines of their own.
+IGNORE_POINTS: tuple[tuple[str, str | None, str], ...] = (
+    ("an ignore file that names both folders", ".worktrees/\n.claude/worktrees/\n", ""),
+    ("one that names them among other lines, with spaces about them", "build/\n  .worktrees/  \n\n.claude/worktrees/\n*.log\n", ""),
+    ("one written with carriage returns", ".worktrees/\r\n.claude/worktrees/\r\n", ""),
+    ("one that names the first alone", ".worktrees/\n", ".claude/worktrees/"),
+    ("one that names the second alone", ".claude/worktrees/\n", ".worktrees/"),
+    ("one that names neither", "build/\n", ".worktrees/, .claude/worktrees/"),
+    ("one that names each inside a longer path", "kept/.worktrees/\n.claude/worktrees/old\n", ".worktrees/, .claude/worktrees/"),
+    ("no ignore file at all", None, ".worktrees/, .claude/worktrees/"),
+)
+
+
+def prove_ignore_points() -> int:
+    """Each point of the rule for the working-tree folders, read without a run from an ignore file of the proof's own making, names exactly the folders that file leaves out, each on a line of its own or not at all."""
+    failures = 0
+    opening = ".gitignore: a second working tree's directory is ignored before it is created; the Working trees section names .worktrees/ and .claude/worktrees/, missing "
+    for name, text, missing in IGNORE_POINTS:
+        with tempfile.TemporaryDirectory() as scratch:
+            problems: list[str] = []
+            check_ignored_working_trees(problems, desk_of(scratch, {".gitignore": text}))
+        if problems != ([opening + missing] if missing else []):
+            failures += broken(f"of {name} the rule for the working-tree folders said {problems or 'nothing'}, where {missing or 'nothing'} was due as missing")
+    return failures
+
+
+def prove_bare_ledger() -> int:
+    """A ledger of invariants that holds no table under the header is named for that, read without a run on a desk of the proof's own making, and a desk with no ledger is held to none."""
+    failures = 0
+    for text, due in (("# Planted ledger\n\nNo table stands here.\n\n| Claim | Held by |\n| --- | --- |\n", [f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}"]), (None, [])):
+        with tempfile.TemporaryDirectory() as scratch:
+            problems: list[str] = []
+            advice: list[str] = []
+            check_invariants(problems, advice, desk_of(scratch, {"docs/INVARIANTS.md": text}))
+        if problems != due or advice:
+            failures += broken(f"of a desk whose ledger {'holds no table' if text else 'is not there'} the rule said {problems or 'nothing'} and advised {advice or 'nothing'}, where {due or 'nothing'} was due")
+    return failures
+
+
+def prove_other_root() -> int:
+    """The rules that read git's list of this tree's own files say nothing of another root: over a desk of the proof's own making that holds a file of every defect under two names every tree tracks, a workflow pinned by a name that can move, a record named past the cap, an inherited record and no map, each of them is silent, since the files it would read are this tree's and not the desk's."""
+    with tempfile.TemporaryDirectory() as scratch, no_other_repository():
+        desk = desk_of(scratch, {
+            "AGENTS.md": DEFECTS,
+            ".github/workflows/planted.yml": f"{WORKFLOW_HEAD}{PIN_LINES[0][0]}\n",
+            f"docs/decisions/{sized_name('0001', NAME_CAP + 1)}": "# 0001. Planted\n",
+            "docs/inherited/0001-planted-gained.md": "# 0001. Planted\n",
+        })
+        (desk / "README.md").write_bytes(DEFECTS.encode() + FOREIGN)
+        problems: list[str] = []
+        advice: list[str] = []
+        for check in (check_record_names, check_dispositions, check_em_dashes, check_bare_citations, check_stale_branches, check_invisible, check_encoding, check_upstream_kept, check_rooms, check_action_pins, check_record_immutability):
+            check(problems, desk)
+        check_docs_below_top(problems, desk, "")
+        for advise in (advise_splices, advise_vocabulary, advise_spelling):
+            advise(advice, desk)
+    if problems or advice:
+        return broken(f"of another root the rules that read this tree's own files said {problems[:3] or 'nothing'} and advised {advice[:3] or 'nothing'}, where nothing was due")
+    return 0
+
+
+# The made-up inquiry the next proof runs a copy of this audit over, every file of it added to the index and none
+# committed: the living documents, each with its row in the guide, a map and a baseline that give every folder and
+# root file a room, the ignore file, the project's own list of terms, which names the one word of the inquiry's
+# vocabulary a speller flags, a ledger of invariants with the rows the rule takes, and over them one plant
+# for each rule of the inquiry layer, so that a run which leaves one rule out is a line short. The questions file
+# asks one question and links four of five claims. The bibliography declares a floor and holds a reviewed work, a
+# standard below the floor, a preprint checked years ago and a work with no standing. One claim rests on the
+# reviewed work, which the one reading read by its abstract alone; one rests on the standard; two quote one figure
+# at one pin with two values, the pin no commit of this history, and the arrow's manifest lists one of them; and
+# one, which no question links, cites a work the bibliography lacks. The prose law's document writes a key out of
+# the form. Two custom passes that main does not hold yet, on the disk and in no index, ran the same blocks, a
+# fourth pass ran no Fold, the guide of a pass gives one type a core the audit does not hold it to, a screening log
+# opens its table with another header, and no workflow names the arrow.
+INQUIRY_BIBLIOGRAPHY = (
+    "# Bibliography\n\nEvidence floor: reviewed\n\n"
+    + PLANTED_ENTRY.decode()
+    + "- **ab-2019**: Ab. 2019. A planted standard. Source: grey, third tier.\n"
+    + "- **ab12019**: Ab, A. 2019. A planted preprint. Source: preprint, checked 2020-01-01.\n"
+    + "- **a1999**: A, A. 1999. A planted work with no standing.\n"
+)
+INQUIRY_CLAIMS: tuple[tuple[str, str, str], ...] = (
+    ("0002-planted-below-the-floor", "Supported", "A planted standard says so [ab-2019]."),
+    ("0003-planted-figure-first", "Supported", "run at arrows/planted at 0123456789ab.\n\nfigure drift: 5.000"),
+    ("0004-planted-figure-second", "Supported", "run at arrows/planted at 0123456789ab.\n\nfigure drift: 6.000"),
+)
+INQUIRY_UNLINKED = "# 0005. Planted unlinked\n\nStatus: Conjecture\nDate: 2026-01-01\n\n## Claim\n\nIt may hold, as [nobody9999] has it.\n\n## Evidence\n\nNone.\n\n## Threats\n\n- None named.\n"
+INQUIRY_MANIFEST = "# Arrow: planted\n\n- **Style**: [Keel](../ARCHITECTURE.md), a planted style.\n- **Serves**: question 1, by a planted run.\n- **Claims resting on it**: 0003-planted-figure-first.md.\n"
+
+
+def inquiry_project() -> dict[str, bytes]:
+    """The made-up inquiry's tracked files."""
+    row, manifests = "| [{0}]({0}) | Planted. |\n", "| [docs/arrows/](docs/arrows/) | The manifests. |\n"
+    rows = "".join(row.format(rel) for rel in ("docs/PASSES.md", "docs/claims/", "docs/reviews/", "docs/screening/"))
+    guide = LIVING_GUIDE.replace(row.format("docs/UPSTREAM.md"), "").replace(manifests, rows + manifests)
+    ledger = "# Planted ledger\n\n" + INVARIANTS_HEADER + "\n| --- | --- | --- |\n" + "".join(f"{line}\n" for line, refused in INVARIANT_PLANTS if refused is None)
+    linked = ("0001-planted-shallow-claim", "Planted shallow claim"), *((name, "Planted advisory") for name, _, _ in INQUIRY_CLAIMS)
+    links = "".join(f"- [Claim {name[:4]}, {title}](claims/{name}.md)\n" for name, title in linked)
+    questions = f"# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n{links}"
+    spine = {rel: text.encode() for rel, text in living_desk().items() if rel not in PROJECT_LACKS}
+    return spine | {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        "AGENTS.md": guide.encode(),
+        ".gitignore": b".worktrees/\n.claude/worktrees/\n",
+        "docs/ARCHITECTURE.md": b"# Planted map\n\nThe tree keeps arrows/, docs/ and scripts/ at its root.\n",
+        "docs/BASELINE.md": b"# Planted baseline\n\nThe root keeps `.gitignore` and `.codespellignore`.\n",
+        IGNORE_FILE: b"grey\n",
+        "docs/QUESTIONS.md": questions.encode(),
+        "docs/INVARIANTS.md": ledger.encode(),
+        "docs/BIBLIOGRAPHY.md": INQUIRY_BIBLIOGRAPHY.encode(),
+        "docs/PROSE.md": b"# Planted\n\nThe prose law writes a key as [Smith2020] here.\n",
+        "docs/PASSES.md": menu_guide().replace("| Reading | The works are in hand | Read |", "| Reading | The works are in hand | Read, Fetch |").encode(),
+        "docs/claims/0001-planted-shallow-claim.md": SHALLOW_CLAIM.format(num="0001", threats="- None named.").encode(),
+        **{f"docs/claims/{name}.md": ADVISORY_BODY.format(num=name[:4], status=status, evidence=evidence).encode() for name, status, evidence in INQUIRY_CLAIMS},
+        "docs/claims/0005-planted-unlinked.md": INQUIRY_UNLINKED.encode(),
+        "docs/reviews/2026-01-01-planted-logged.md": planted_reading("2026-01-01", "abstract").encode(),
+        "docs/reviews/2026-01-04-planted-no-fold.md": planted_reading("2026-01-04", "abstract").replace("- Fold: ran by the agent, the ledger did not move.\n", "").encode(),
+        "docs/screening/2026-01-01-planted-log.md": SCREENING_LOG.format(header="| Planted | Id | Work | Decision | Reason |", rows=ONE_PASSED).encode(),
+        "arrows/planted/README.md": b"# Planted\n",
+        "docs/arrows/planted.md": INQUIRY_MANIFEST.encode(),
+    }
+
+
+def inquiry_unlanded() -> dict[str, bytes]:
+    """The made-up inquiry's two custom passes, which stand on the disk in no index and no commit, so main does not hold them yet."""
+    custom = planted_custom().replace("- [planted9999] full", "- [planted9999] abstract")
+    return {f"docs/reviews/2026-01-0{day}-planted-custom-{name}.md": custom.replace("Date: 2026-01-01", f"Date: 2026-01-0{day}").encode() for day, name in ((2, "first"), (3, "second"))}
+
+
+def inquiry_due() -> tuple[list[str], list[str]]:
+    """What a run over the made-up inquiry is to say, each finding and each advice by the words it opens with, in their order."""
+    wanted: list[str] = [
+        f"arrows/planted/: {UNNAMED}",
+        "docs/BIBLIOGRAPHY.md: [a1999] closes with no standing",
+        "docs/PASSES.md: the table gives the reading another core than this audit holds it to, Read",
+        "docs/PROSE.md: [Smith2020] reads as a key and is outside the form",
+        "docs/arrows/planted.md: does not list 0004-planted-figure-second.md, a current claim pinned to this arrow",
+        "docs/claims/0003-planted-figure-first.md: pin 0123456789ab is not a commit in this history",
+        "docs/claims/0004-planted-figure-second.md: figure drift at pin 0123456789ab is 6.000, but 0003-planted-figure-first.md quotes 5.000",
+        "docs/claims/0004-planted-figure-second.md: pin 0123456789ab is not a commit in this history",
+        "docs/claims/0005-planted-unlinked.md: cited key [nobody9999] not in the bibliography",
+        "docs/claims/0005-planted-unlinked.md: is linked from no question in docs/QUESTIONS.md",
+        "docs/reviews/2026-01-04-planted-no-fold.md: block Fold did not run",
+        f"docs/screening/2026-01-01-planted-log.md: a screening log opens its table with {LOG_HEADER}",
+    ]
+    advised: list[str] = [
+        "docs/BIBLIOGRAPHY.md: [ab12019] is a preprint last checked for a published version on 2020-01-01, past the 90-day horizon",
+        "docs/INVARIANTS.md:5: held by review alone, so nothing decides it; Planted claim held by review.",
+        "docs/claims/0001-planted-shallow-claim.md: Evidence cites [planted9999], read at abstract depth in docs/reviews/2026-01-04-planted-no-fold.md",
+        "docs/claims/0002-planted-below-the-floor.md: Evidence cites [ab-2019], standing grey, third tier, below the floor reviewed",
+        "docs/reviews/2026-01-02-planted-custom-first.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-03-planted-custom-second.md ran as well",
+        "docs/reviews/2026-01-03-planted-custom-second.md: runs the custom chain Scope, Read, Checks, Fold, which docs/reviews/2026-01-02-planted-custom-first.md ran as well",
+    ]
+    return sorted(wanted), sorted(advised)
+
+
+def inquiry_said() -> tuple[list[str], list[str], str]:
+    """What a copy of this audit says over the made-up inquiry, its findings and its advice each in order, and the end of what it printed."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        tracked = inquiry_project()
+        for rel, data in tracked.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(data)
+        fixture_git(root, "add", "--", *tracked)
+        for rel, data in inquiry_unlanded().items():
+            (root / rel).write_bytes(data)
+        # The interpreter is this one and the script is this file's own copy.
+        done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    said = done.stdout.splitlines()
+    heads = ("each named with what it needs:", "decides nothing and gates nothing:", "problem(s).")
+    found = sorted(line for line in said if line and not line.startswith(" ") and not line.endswith(heads))
+    advice = sorted(line.strip() for line in said if line.startswith("  ") and "did not run" not in line)
+    return found, advice, (done.stderr or done.stdout).strip()[-200:]
+
+
+def prove_inquiry_project() -> int:
+    """A copy of this audit over a made-up inquiry says of it exactly what is due, every finding and every advice and no other, one for each rule of the inquiry layer, so that a run which leaves a rule out is a line short."""
+    found, advice, tail = inquiry_said()
+    wanted, advised = inquiry_due()
+    if [len(found), len(advice)] == [len(wanted), len(advised)] and all(line.startswith(start) for line, start in zip(found + advice, wanted + advised, strict=True)):
+        return 0
+    strays = [line for line in found + advice if not any(line.startswith(start) for start in wanted + advised)]
+    missed = [start for start in wanted + advised if not any(line.startswith(start) for line in found + advice)]
+    return broken(f"of the made-up inquiry the audit said {strays[:3] or tail} beyond what was due and left unsaid {missed[:3]}, in {len(found)} finding(s) and {len(advice)} advice where {len(wanted)} and {len(advised)} were due")
+
+
+# A question no git answers, asked by the proof of the memory under a subcommand of each kind: its answer is
+# nothing, which is an answer the memory keeps like any other, and asking it changes nothing in any tree.
+UNANSWERED = "--planted-question-no-git-answers"
+
+
+def prove_run_memory() -> int:
+    """What git answers of history is kept for the life of the process and what it answers of the tree for one run alone: before a run the tree's memory is shut and a question of the tree is asked and not kept, inside a run it is open and holds what is asked there, a run inside a run neither opens nor shuts it, and after the run it is gone; an answer once kept comes back as kept, with git not asked again."""
+    kept, tree = ("log", UNANSWERED, ""), ("ls-files", UNANSWERED, "")
+    shut = RUN_ANSWERS is None and all(memory_for(command) is HISTORY_ANSWERS for command in ("log", "show", "rev-list", "rev-parse", "ls-tree")) and memory_for("ls-files") is None
+    unkept = git("ls-files", UNANSWERED)
+    with run_memory():
+        inside = RUN_ANSWERS
+        opened = inside is not None and inside is not HISTORY_ANSWERS and all(memory_for(command) is inside for command in ("ls-files", "diff", "check-attr", "for-each-ref"))
+        with run_memory():
+            nested = RUN_ANSWERS is inside
+        still = RUN_ANSWERS is inside
+        HISTORY_ANSWERS[kept] = "a planted answer"
+        try:
+            remembered = git("log", UNANSWERED)
+            asked = (git("ls-files", UNANSWERED), git("show", UNANSWERED))
+            held = inside is not None and tree in inside and ("show", UNANSWERED, "") in HISTORY_ANSWERS
+        finally:
+            for key in (kept, ("show", UNANSWERED, "")):
+                HISTORY_ANSWERS.pop(key, None)
+    said = (shut, unkept, opened, nested, still, remembered, asked, held, RUN_ANSWERS is None)
+    if said != (True, "", True, True, True, "a planted answer", ("", ""), True, True):
+        return broken(f"the memory of git's answers was read as {said}: shut before a run, a tree question unkept there, open inside, unmoved by a run inside it, a kept answer given back, new answers kept where their kind belongs, and gone after, were due")
+    return 0
 
 
 def prove_postponements() -> int:
-    """The entry that postpones a re-alignment counts in the Deferred section alone, opening as the rule gives it, naming the aligned commit in any spelling and going on to a reason, and one that names another commit is named for it."""
+    """The entry that postpones a re-alignment counts in the Deferred section alone, opening its line as the rule gives it, naming the aligned commit in any spelling of seven to forty characters and going on to a reason, and one that names another commit is named for it."""
     entry = f"{POSTPONING} (2026-01-01)\n"
     shapes = [
         (entry, True),
@@ -4940,6 +6246,10 @@ def prove_postponements() -> int:
         (entry.replace(", because the planted freeze holds", ""), False),
         (entry.replace(", because the planted freeze holds", ", because"), False),
         (entry.replace("- Re-alignment", "- A planted note that Re-alignment"), False),
+        (entry.replace("- Re-alignment", "- Planted work, as - Re-alignment"), False),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT[:6]), False),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT + "0" * 28), True),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT + "0" * 29), False),
     ]
     failures = 0
     for line, counts in shapes:
@@ -4954,7 +6264,7 @@ def prove_postponements() -> int:
 
 
 def prove_alignment() -> int:
-    """A project a day past the horizon is named and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not."""
+    """A project a day past the horizon is named and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not; a project a day past the horizon that keeps no state file is named, since nothing there can postpone; a row of the guide is one the freeze reads where it opens at the margin with a link of words and a path, whatever stands between its last bar and the mark, and not where it opens past the margin or its link lacks words or a path; a commit the upstream file names on disk alone holds the project to nothing yet; a second tree handed to a copy that stands in one of these projects is judged by nothing of that project's own; and no project's run ends in a trace."""
     today = datetime.now(UTC).date()
     said = alignment_findings(today)
     if datetime.now(UTC).date() != today:
@@ -4965,114 +6275,19 @@ def prove_alignment() -> int:
     unrecorded = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT}, and {UNRECORDED}"]
     answered = [f"STATE.md:{STATE_CANON.split(chr(10)).index('- Nothing deferred.') + 1}: postpones the re-alignment past {ELSEWHERE}"]
     wanted = {"aged": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}
+    wanted |= {"stateless": overdue, "edged": ["docs/TIGHT.md: differs"]}
     failures = 0
-    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "unrecorded", "unruled"):
+    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "edged", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "stateless", "uncommitted", "unrecorded", "unruled", "a second tree beside fileless", "a second tree beside unrecorded"):
         found, starts = said.get(project, []), wanted.get(project, [])
         if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
             failures += broken(f"of the planted project {project} the audit said {found or 'nothing'} of its alignment, where {starts or 'nothing'} was due")
     return failures + prove_postponements()
 
 
-def prove_queue_age() -> int:
-    """A queued entry written today passes in this tree, and the firing case runs in a repository of the proof's own making.
-
-    A queued entry written today has no history to age it, so it must PASS; an entry that has
-    stood for two horizons cannot be planted in this tree without commits, so that case is
-    proven where the proof can date the commits itself.
-    """
-    failures = prove_queue_firing()
-    state_path = ROOT / "STATE.md"
-    original_state = state_path.read_bytes()
-    state_text = original_state.decode("utf-8").replace("\r\n", "\n")
-    fresh = state_text.replace(
-        "## Next\n\n- Nothing queued.\n",
-        f"## Next\n\n- Planted queued work, written today ({datetime.now(UTC).date().isoformat()})\n",
-        1,
-    )
-    if fresh == state_text:
-        print("queue age plant skipped: Next is not empty in this tree")
-    else:
-        try:
-            state_path.write_bytes(fresh.encode("utf-8"))
-            fresh_problems, _ = run(ROOT)
-            if any("stood unchanged" in p for p in fresh_problems):
-                failures += 1
-                print("WRONG: a queued entry written today was reported as standing for two horizons")
-        finally:
-            state_path.write_bytes(original_state)
-    return failures
-
-
 def free_number(folder: Path, start: int) -> str:
     """The lowest record number from the start that no record in the folder uses, for a plant that must not collide."""
     taken = {p.name[:4] for p in folder.glob("*.md")}
     return next(f"{n:04d}" for n in range(start, 10000) if f"{n:04d}" not in taken)
-
-
-def prove_template_copy() -> int:
-    """A record of the project's own whose body is an inherited record's is reported, whatever its number and status."""
-    decisions = ROOT / "docs/decisions"
-    inherited_dir = ROOT / "docs/inherited"
-    existed = inherited_dir.exists()
-    inherited_dir.mkdir(exist_ok=True)
-    free = free_number(inherited_dir, 1)
-    own = free_number(decisions, 900)
-    body = "\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nPlanted twice.\n"
-    template = inherited_dir / f"{free}-planted-template.md"
-    copy = decisions / f"{own}-planted-template.md"
-    try:
-        template.write_text(f"# {free}. Planted template" + body, encoding="utf-8")
-        copy.write_text(f"# {own}. Planted template" + body.replace("Status: Accepted", "Status: Superseded by 0999"), encoding="utf-8")
-        if any(f"is the template's record docs/inherited/{template.name}" in p for p in run(ROOT)[0]):
-            return 0
-        print("WRONG: a record of this project's own carrying an inherited record's body raised nothing")
-        return 1
-    finally:
-        copy.unlink(missing_ok=True)
-        template.unlink(missing_ok=True)
-        if not existed and not any(inherited_dir.iterdir()):
-            inherited_dir.rmdir()
-
-
-def prove_disposition() -> int:
-    """A record the inherited folder gains with no citing record fails, and the same record cited passes.
-
-    The firing case needs a folder that already stood in history, so it runs where the tree carries
-    one, the rehearsal's child among them, and is named as skipped in the template, whose folder the
-    plant builds, and in an arrow aligned at the host's own commit, which gains nothing by re-alignment.
-    """
-    failures = 0
-    decisions = ROOT / "docs/decisions"
-    inherited_dir = ROOT / "docs/inherited"
-    existed = inherited_dir.exists()
-    inherited_dir.mkdir(exist_ok=True)
-    free = free_number(inherited_dir, 1)
-    own = free_number(decisions, 900)
-    gained = inherited_dir / f"{free}-planted-gained.md"
-    citing = decisions / f"{own}-planted-disposition.md"
-    try:
-        gained.write_text(f"# {free}. Planted gained\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nx.\n", encoding="utf-8")
-        if not existed:
-            print("disposition firing case skipped: this tree has no inherited folder that stood in history")
-        elif aligned_at_host(ROOT):
-            print("disposition firing case skipped: this arrow is aligned at the host's own commit and gains nothing by re-alignment")
-        elif not any("cited by no record of this project's own" in p for p in run(ROOT)[0]):
-            failures += 1
-            print("WRONG: a gained record with no citing record raised nothing")
-        citing.write_text(
-            f"# {own}. Planted disposition\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\n"
-            f"[Inherited {free}, Planted gained](../inherited/{gained.name}) bound nothing here.\n",
-            encoding="utf-8",
-        )
-        if any("cited by no record" in p for p in run(ROOT)[0]):
-            failures += 1
-            print("WRONG: a gained record cited by a record of this project's own was reported as uncited")
-    finally:
-        citing.unlink(missing_ok=True)
-        gained.unlink(missing_ok=True)
-        if not existed and not any(inherited_dir.iterdir()):
-            inherited_dir.rmdir()
-    return failures
 
 
 def body_link(text: str) -> str | None:
@@ -5101,16 +6316,6 @@ def record_with_link(folders: tuple[str, ...]) -> tuple[Path, str] | None:
     return None
 
 
-def plant_link(text: str, target: str, replacement: str) -> str:
-    """The text with the first `](target)` outside its Status line replaced, so the plant lands where the clause binds."""
-    lines = text.split("\n")
-    for index, line in enumerate(lines):
-        if not line.startswith("Status:") and f"]({target})" in line:
-            lines[index] = line.replace(f"]({target})", replacement, 1)
-            break
-    return "\n".join(lines)
-
-
 def prove_landed_choice() -> int:
     """A record the last commit does not hold, untracked or entered in the index alone, sorting before every real one, is never the record an immutability plant chooses."""
     failures = 0
@@ -5133,103 +6338,6 @@ def prove_landed_choice() -> int:
     return failures
 
 
-def prove_link_repair() -> int:
-    """A link target repaired to one that resolves passes; a changed link text or a target that does not resolve fails; the plants land on a record the last commit holds."""
-    failures = 0
-    found = record_with_link(("docs/decisions", "docs/claims"))
-    if found is None:
-        print("link repair plants skipped: the last commit holds no record of this project's own that carries a relative link")
-        return failures
-    record, target = found
-    original = record.read_bytes()
-    text = original.decode("utf-8")
-    other = "../CONVENTIONS.md" if target.split("#", 1)[0] != "../CONVENTIONS.md" else "../ARCHITECTURE.md"
-    try:
-        record.write_bytes(plant_link(text, target, f"]({other})").encode("utf-8"))
-        if any("edited beyond its Status line" in p for p in run(ROOT)[0]):
-            failures += 1
-            print(f"WRONG: repairing a link target in {record.name} to one that resolves was reported as an illegal edit")
-        record.write_bytes(plant_link(text, target, "](../GHOST-PLANTED.md)").encode("utf-8"))
-        if not any("edited beyond its Status line" in p for p in run(ROOT)[0]):
-            failures += 1
-            print(f"WRONG: a link target in {record.name} pointed at a ghost raised nothing")
-        record.write_bytes(plant_link(text, target, f" planted]({target})").encode("utf-8"))
-        if not any("edited beyond its Status line" in p for p in run(ROOT)[0]):
-            failures += 1
-            print(f"WRONG: a link's text in {record.name} changed and raised nothing")
-    finally:
-        record.write_bytes(original)
-    return failures
-
-
-def prove_record_link_plant() -> int:
-    """A dead link in a record of the project's own is reported, and the same link in an inherited record is not."""
-    decisions = ROOT / "docs/decisions"
-    inherited_dir = ROOT / "docs/inherited"
-    existed = inherited_dir.exists()
-    inherited_dir.mkdir(exist_ok=True)
-    own = decisions / f"{free_number(decisions, 900)}-planted-dead-link.md"
-    carried = inherited_dir / f"{free_number(inherited_dir, 1)}-planted-dead-link.md"
-    body = "\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nSee [gone](../GONE-PLANTED.md)"
-    failures = 0
-    try:
-        own.write_text(f"# {own.name[:4]}. Planted dead link" + body + " here.\n", encoding="utf-8")
-        carried.write_text(f"# {carried.name[:4]}. Planted dead link" + body + " there.\n", encoding="utf-8")
-        problems = run(ROOT)[0]
-        if not any(f"docs/decisions/{own.name}:8: links to ../GONE-PLANTED.md, which does not resolve" in p for p in problems):
-            failures += 1
-            print("WRONG: a dead link in a record of this project's own raised nothing")
-        if any("docs/inherited/" in p and "does not resolve" in p for p in problems):
-            failures += 1
-            print("WRONG: a dead link in an inherited record was reported; inherited records are checked where they were written")
-    finally:
-        own.unlink(missing_ok=True)
-        carried.unlink(missing_ok=True)
-        if not existed and not any(inherited_dir.iterdir()):
-            inherited_dir.rmdir()
-    return failures
-
-
-def prove_vocabulary_plant() -> int:
-    """A banned word appended to the guide is advised, and the bytes come back."""
-    agents = ROOT / "AGENTS.md"
-    original = agents.read_bytes()
-    agents.write_bytes(original + b"\nWe delve into it here.\n")
-    try:
-        if any("inflated vocabulary" in a and "'delve'" in a and "AGENTS.md" in a for a in run(ROOT)[1]):
-            return 0
-        print("WRONG: a banned word appended to AGENTS.md raised no vocabulary advice")
-        return 1
-    finally:
-        agents.write_bytes(original)
-
-
-def prove_splice_advice() -> int:
-    """Three spliced clauses in a record main does not hold are advised, one across a wrap and one in a bullet, while the label, the list intro and a two-word label behind a list marker are not, and the record leaves."""
-    decisions = ROOT / "docs/decisions"
-    number = free_number(decisions, 900)
-    record = decisions / f"{number}-planted-splice.md"
-    record.write_text(
-        f"# {number}. Planted splice\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Context\n\n"
-        "The reader found the second defect, which is why: the dot was gone.\n"
-        "- **A label.** Rejected: it duplicates what the tree records.\n"
-        "The audit gains three checks:\n\n"
-        "Reproduced in a fresh environment with the seat's development\n"
-        "requirements: the revealed type was nothing.\n"
-        "- Completeness review: collapsed, the marker is not a word.\n"
-        "- The agent ran the whole review: it found the marker counted.\n",
-        encoding="utf-8",
-    )
-    try:
-        found = [a for a in run(ROOT)[1] if record.name in a and "lowercase clause" in a]
-        if len(found) == 3 and f"{record.name}:8:" in found[0] and f"{record.name}:13:" in found[1] and f"{record.name}:15:" in found[2]:
-            return 0
-        print(f"WRONG: the planted splices were advised {len(found)} time(s) instead of once each at lines 8, 13 and 15, {found}")
-        return 1
-    finally:
-        record.unlink()
-
-
 def prove_spelling_plant() -> int:
     """A misspelling appended to the README is advised where codespell is installed, and the bytes come back."""
     readme = ROOT / "README.md"
@@ -5247,24 +6355,6 @@ def prove_spelling_plant() -> int:
         return 1
     finally:
         readme.write_bytes(original)
-
-
-def prove_untracked_spelling() -> int:
-    """A misspelling in a file git does not track raises no spelling advice, and the file leaves."""
-    if shutil.which("codespell") is None:
-        print("untracked spelling plant skipped: codespell is not on PATH")
-        return 0
-    planted = ROOT / "PLANTED-UNTRACKED.txt"
-    planted.write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
-    try:
-        advice: list[str] = []
-        advise_spelling(advice, ROOT)
-        if any("PLANTED-UNTRACKED" in a for a in advice):
-            print("WRONG: a misspelling in a file git does not track was advised")
-            return 1
-        return 0
-    finally:
-        planted.unlink()
 
 
 # Tracked files carrying one misspelling each, with whether the spelling pass reads them. The tool's walk passed
@@ -5304,7 +6394,7 @@ def reach_limits(paths: list[str]) -> tuple[int, ...]:
 
 
 def prove_reach_limits() -> int:
-    """A short tree is cut at the pass's own limit and at half its paths' length, a tree whose half reaches that limit at the pass's own alone, and the pass refuses a run longer than its own."""
+    """A short tree is cut at the pass's own limit and at half its paths' length, a tree whose half reaches that limit at the pass's own alone, and the pass refuses a run longer than its own, one of seven thousand and one characters among them."""
     many = ["a" * 99] * (SPELLING_BATCH // 50 + 1)
     cuts: tuple[tuple[list[str], tuple[int, ...]], ...] = (
         (["aa", "bbb"], (SPELLING_BATCH, 4)),
@@ -5316,103 +6406,22 @@ def prove_reach_limits() -> int:
         if reach_limits(paths) != wanted:
             failures += 1
             print(f"WRONG: {len(paths)} path(s) of {sum(len(path) + 1 for path in paths)} characters were cut at {reach_limits(paths)}")
-    try:
-        advise_spelling([], ROOT, SPELLING_BATCH + 1)
-    except ValueError:
-        return failures
-    failures += 1
-    print("WRONG: a run longer than the spelling pass allows itself was taken")
+    for over in (SPELLING_BATCH + 1, 7001):
+        try:
+            advise_spelling([], ROOT, over)
+        except ValueError:
+            continue
+        failures += broken(f"a run of {over} characters, longer than the spelling pass allows itself, was taken")
     return failures
 
 
-def prove_spelling_reach() -> int:
-    """The spelling pass reads a tracked file under a plain name and passes over one under a hidden name or a name in the skip list, as the tool's walk did, at the pass's own limit and, in a tree short enough for one run or two, cut at half its paths' length as well, the last run read like the first."""
-    failures = prove_spelling_batches() + prove_reach_limits()
-    if shutil.which("codespell") is None:
-        print("spelling reach plants skipped: codespell is not on PATH")
-        return failures
-    turned = ROOT / SPELLING_TURNED
-    planted = (*(rel for rel, _ in SPELLING_REACH), SPELLING_TURNED)
-    try:
-        for rel in planted:
-            target = ROOT / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
-            track(rel)
-        # The path git tracks as a file becomes a folder on disk, which the tool would walk if it were handed it.
-        turned.unlink()
-        turned.mkdir()
-        (turned / "notes.md").write_bytes(b"The reciever waits here.\n")  # codespell:ignore reciever
-        paths = spelling_paths(set(tracked_files()) - declared_generated(), ROOT)
-        if paths != sorted(paths):
-            failures += 1
-            print("WRONG: the paths the spelling pass reads came out of their order")
-        for limit in reach_limits(paths):
-            advice: list[str] = []
-            advise_spelling(advice, ROOT, limit)
-            for rel, read in SPELLING_REACH:
-                if read != any(a.startswith(f"{rel}:1:") for a in advice):
-                    failures += 1
-                    print(f"WRONG: the spelling pass {'passed over' if read else 'read'} {rel}, with its runs cut at {limit} characters")
-            if any(SPELLING_TURNED in a for a in advice):
-                failures += 1
-                print(f"WRONG: the spelling pass walked {SPELLING_TURNED}, a tracked path that is a folder on disk")
-    finally:
-        for rel in planted:
-            untrack(rel)
-        shutil.rmtree(ROOT / "planted-reach", ignore_errors=True)
-        (ROOT / "zz-planted-reach.md").unlink(missing_ok=True)
-    return failures
-
-
-def prove_ignored_term() -> int:
-    """A misspelling named in the project's own ignore file is not advised, and both files come back."""
-    readme = ROOT / "README.md"
-    ignore = ROOT / IGNORE_FILE
-    if shutil.which("codespell") is None:
-        print("ignored term plant skipped: codespell is not on PATH")
-        return 0
-    original = readme.read_bytes()
-    had = ignore.read_bytes() if ignore.exists() else None
-    readme.write_bytes(original + b"\nThe reciever waits here.\n")  # codespell:ignore reciever
-    ignore.write_bytes((had or b"") + b"reciever\n")  # codespell:ignore reciever
-    try:
-        advice: list[str] = []
-        advise_spelling(advice, ROOT)
-        if any("reciever ==> receiver" in a for a in advice):  # codespell:ignore reciever
-            print(f"WRONG: a misspelling named in {IGNORE_FILE} was still advised")
-            return 1
-        return 0
-    finally:
-        readme.write_bytes(original)
-        if had is None:
-            ignore.unlink()
-        else:
-            ignore.write_bytes(had)
-
-
-# The branch the stale-branch proof plants at main's tip, and the call that takes it back.
+# The branch the tree's plants put at main's tip, and the call that takes it back.
 STALE_BRANCH = "planted-stale-branch"
 STALE_BRANCH_BACK = ("branch", "-D", STALE_BRANCH)
 
 
-def prove_stale_branch() -> int:
-    """A local branch already merged into main is reported, and the branch is removed again."""
-    if not local_main():
-        print("stale branch plant skipped: no local branch named main")
-        return 0
-    try:
-        plant_git(("branch", STALE_BRANCH, "main"), STALE_BRANCH_BACK)
-        if any(f"branch {STALE_BRANCH} is already merged into main" in p for p in run(ROOT)[0]):
-            return 0
-        print("WRONG: a local branch already merged into main raised nothing")
-        return 1
-    finally:
-        unplant_git(STALE_BRANCH_BACK)
-
-
 def prove_refused_branch() -> int:
-    """Where the planted branch's name is taken, the stale-branch proof stops in git's words and leaves standing the branch it did not make."""
+    """Where the planted branch's name is taken, the proof that plants a branch stops in git's words and leaves standing the branch it did not make."""
     if not local_main():
         print("refused branch plant skipped: no local branch named main")
         return 0
@@ -5421,11 +6430,11 @@ def prove_refused_branch() -> int:
         raise NotPlanted(said)
     failures = 0
     try:
-        if not stops_or_skips(prove_stale_branch):
-            failures += broken("the stale-branch proof judged a branch it could not make")
+        if not stops_or_skips(prove_tree_plants):
+            failures += broken("the proof that plants a branch judged a branch it could not make")
     finally:
         if refusal("rev-parse", "--verify", "--quiet", f"refs/heads/{STALE_BRANCH}"):
-            failures += broken("the stale-branch proof removed a branch it did not make")
+            failures += broken("the proof that plants a branch removed a branch it did not make")
         else:
             PLANTED_IN_GIT[STALE_BRANCH_BACK] = ""
             unplant_git(STALE_BRANCH_BACK)
@@ -5448,15 +6457,410 @@ def tree_state() -> str:
     return git("status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude)arrows")
 
 
+# The plants that stand in the tree itself, one firing case for each check, all at once for one run of the whole
+# audit. What no folder of a proof's own making can show is that each check is one this tree's own run makes over
+# this tree's own files, so that much is shown here and no more: every further point of a rule, and every case a
+# rule leaves alone but the few below, is read without a run or in a project of a proof's own making. What a plant
+# is due is where it is read, among the findings, the advice or the checks named as not run, or in what a run over
+# another folder says, the words, and whether they are due or must stay unsaid.
+TreeDue = tuple[str, str, bool]
+
+
+@contextmanager
+def planted_files(files: dict[str, bytes], tracked: bool = False) -> Generator[None]:
+    """Files written for the length of the block, each entered in the index where asked, and taken away again with every folder the block built."""
+    built: list[Path] = []
+    try:
+        for rel, data in files.items():
+            built += [folder for folder in (ROOT / parent for parent in reversed(Path(rel).parents[:-1])) if not folder.exists()]
+            (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / rel).write_bytes(data)
+            if tracked:
+                track(rel)
+        yield
+    finally:
+        for rel in files:
+            untrack(rel)
+            (ROOT / rel).unlink(missing_ok=True)
+        for folder in reversed(built):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+
+
+@contextmanager
+def borrowed(rel: str, change: Callable[[bytes], bytes], made: bytes | None = None) -> Generator[bool]:
+    """A file of the tree's own with its bytes changed for the length of the block and written back as they were; a file the tree lacks is made from the bytes given and taken away again, or left alone where none are given, and the block is told whether the change stands."""
+    path = ROOT / rel
+    original = path.read_bytes() if path.is_file() else None
+    base = original if original is not None else made
+    try:
+        if base is not None:
+            path.write_bytes(change(base))
+        yield base is not None
+    finally:
+        if original is not None:
+            path.write_bytes(original)
+        elif base is not None:
+            path.unlink(missing_ok=True)
+
+
+def free_numbers(folder: Path, count: int) -> list[str]:
+    """The lowest record numbers from 900 that no record in the folder uses, as many as asked, for plants that must collide with no record and with no other plant."""
+    taken = {path.name[:4] for path in folder.glob("*.md")} if folder.is_dir() else set()
+    return [f"{n:04d}" for n in range(900, 10000) if f"{n:04d}" not in taken][:count]
+
+
+def tree_claim(number: str, status: str = "Conjecture", claim: str = "x.", evidence: str = "None.") -> bytes:
+    """A planted claim with its number, its status, its words and its evidence."""
+    return f"# {number}. Planted\n\nStatus: {status}\nDate: 2026-01-01\n\n## Claim\n\n{claim}\n\n## Evidence\n\n{evidence}\n\n## Threats\n\n- None named.\n".encode()
+
+
+@contextmanager
+def tree_document() -> Generator[list[TreeDue]]:
+    """A flat document no row registers, with a link that resolves nowhere, a path the tree lacks and a paragraph of eight references."""
+    names = ", ".join(f"`planted_{n}`" for n in range(DENSE_PARAGRAPH))
+    text = f"# Planted\n\nSee [gone](ghost/none.md) and `docs/ghost-none.md` in passing.\n\nThe planted paragraph names {names} in one breath.\n"
+    with planted_files({"docs/PLANTED.md": text.encode()}):
+        yield [
+            ("finding", "docs/PLANTED.md: not registered in the AGENTS.md index", True),
+            ("finding", "docs/PLANTED.md:3: links to ghost/none.md, which does not resolve", True),
+            ("finding", "docs/PLANTED.md:3: names `docs/ghost-none.md`, which does not exist", True),
+            ("advice", f"docs/PLANTED.md:5: this paragraph names {DENSE_PARAGRAPH} references", True),
+        ]
+
+
+@contextmanager
+def tree_records() -> Generator[list[TreeDue]]:
+    """Claims and decisions that each break one rule, a status off the list, a number two share, a name past the cap, no question's link, a key the bibliography lacks, a key off the form, a dead link and a spliced clause, beside two claims the rules must take."""
+    wrong, twin, long, keyless, shaped, legal, mention = free_numbers(ROOT / "docs/claims", 7)
+    dead, spliced = free_numbers(ROOT / "docs/decisions", 2)
+    capped = f"docs/claims/{long}-planted-{'n' * (NAME_CAP - 15)}.md"
+    record = "# {0}. Planted\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\n{1}\n"
+    files = {
+        f"docs/claims/{wrong}-planted-wrong-status.md": tree_claim(wrong, status="Wrong"),
+        f"docs/claims/{twin}-planted-twin-a.md": tree_claim(twin),
+        f"docs/claims/{twin}-planted-twin-b.md": tree_claim(twin),
+        capped: tree_claim(long),
+        f"docs/claims/{keyless}-planted-keyless.md": tree_claim(keyless, claim="It cites [nobody9999] here."),
+        f"docs/claims/{shaped}-planted-key-form.md": tree_claim(shaped, claim="It cites [planted9999word] here."),
+        f"docs/claims/{legal}-planted-legal.md": tree_claim(legal, status="Superseded by 0002"),
+        f"docs/claims/{mention}-planted-legal-mention.md": tree_claim(mention, status="Superseded by 0002", claim="A key written as `[nobody9999]` names the citation form and cites nothing."),
+        f"docs/decisions/{dead}-planted-dead-link.md": record.format(dead, "See [gone](../GONE-PLANTED.md) here.").encode(),
+        f"docs/decisions/{spliced}-planted-splice.md": record.format(spliced, "The reader found the second defect, which is why: the dot was gone.").encode(),
+    }
+    with planted_files(files):
+        yield [
+            ("finding", f"docs/claims/{wrong}-planted-wrong-status.md: no legal Status line", True),
+            ("finding", f"share the number {twin}", True),
+            ("finding", f"{capped}: filename is {NAME_CAP + 1} characters, the cap is {NAME_CAP}", True),
+            ("finding", f"docs/claims/{keyless}-planted-keyless.md: is linked from no question", True),
+            ("finding", f"docs/claims/{keyless}-planted-keyless.md: cited key [nobody9999] not in the bibliography", True),
+            ("finding", f"docs/claims/{shaped}-planted-key-form.md: [planted9999word] reads as a key", True),
+            ("finding", f"docs/decisions/{dead}-planted-dead-link.md:8: links to ../GONE-PLANTED.md, which does not resolve", True),
+            ("advice", f"docs/decisions/{spliced}-planted-splice.md:8: the colon after", True),
+            ("finding", f"{legal}-planted-legal", False),
+            ("finding", f"{mention}-planted-legal-mention", False),
+        ]
+
+
+@contextmanager
+def tree_arrow() -> Generator[list[TreeDue]]:
+    """An arrow no workflow names, whose manifest names no style, no question and none of the claims pinned to it, one claim recording an artifact the tree lacks at a pin that is no commit, and two quoting one figure at one pin with two values."""
+    recorded, first, second = free_numbers(ROOT / "docs/claims", 3)
+    pinned = "run at arrows/planted-arrow at 0123456789ab."
+    files = {
+        "docs/arrows/planted-arrow.md": b"# Arrow: planted-arrow\n",
+        f"docs/claims/{recorded}-planted-recorded.md": tree_claim(recorded, "Supported", evidence=f"Recorded: one paid run, preserved as `docs/ghost-artifact.json`.\n\n{pinned}"),
+        f"docs/claims/{first}-planted-figure-a.md": tree_claim(first, "Supported", evidence=f"{pinned}\n\nfigure drift: 5.000"),
+        f"docs/claims/{second}-planted-figure-b.md": tree_claim(second, "Supported", evidence=f"{pinned}\n\nfigure drift: 6.000"),
+    }
+    with planted_files({"arrows/planted-arrow/README.md": b"# Planted\n"}, tracked=True), planted_files(files):
+        yield [
+            ("finding", f"arrows/planted-arrow/: {UNNAMED}", True),
+            ("finding", "docs/arrows/planted-arrow.md: names no style", True),
+            ("finding", "docs/arrows/planted-arrow.md: Serves names no question by number", True),
+            ("finding", f"docs/arrows/planted-arrow.md: does not list {recorded}-planted-recorded.md", True),
+            ("finding", f"docs/claims/{recorded}-planted-recorded.md: pin 0123456789ab is not a commit in this history", True),
+            ("finding", f"docs/claims/{recorded}-planted-recorded.md: recorded evidence names `docs/ghost-artifact.json`, which the tree does not hold", True),
+            ("finding", f"docs/claims/{second}-planted-figure-b.md: figure drift at pin 0123456789ab is 6.000, but {first}-planted-figure-a.md quotes 5.000", True),
+        ]
+
+
+@contextmanager
+def tree_tracked() -> Generator[list[TreeDue]]:
+    """Files git is told of that the tracked-tree checks name, a folder and a root file with no room, a folder under docs/ with no row, a file there that is no markdown, a file over the dash budget, one with a character no reader sees, one that cites a record by bare number and one with a byte outside UTF-8, beside a file declared generated, which carries the first three and is named for none."""
+    declared = "docs/PLANTED-DECLARED.md"
+    files = {
+        "ROGUE-PLANTED.txt": b"nobody named this\n",
+        "stray-planted/note.txt": b"nobody gave this a room\n",
+        "docs/planted-legacy/OLD.md": b"# Old\n",
+        "docs/planted-diagram.png": b"not a document\n",
+        "docs/PLANTED-DASHES.md": "\u2014 \u2014 \u2014\n".encode(),
+        "docs/PLANTED-INVISIBLE.md": "a\u200bb\n".encode(),
+        "docs/PLANTED-CITED.md": b"# Planted\n\nSee decision 0001 in passing.\n",
+        "docs/PLANTED-BYTES.md": b"# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
+        declared: "\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\n".encode(),
+    }
+    with borrowed(".gitattributes", lambda data: data + f"\n{declared} linguist-generated\n".encode(), made=b""), planted_files(files, tracked=True):
+        yield [
+            ("finding", "ROGUE-PLANTED.txt: sits at the root but neither the map nor the baseline names it", True),
+            ("finding", "stray-planted/: exists in the tree but has no room", True),
+            ("finding", "docs/planted-legacy/OLD.md: docs/planted-legacy/ has no row in the AGENTS.md index", True),
+            ("finding", "docs/planted-diagram.png: docs/ holds markdown documents only", True),
+            ("finding", f"docs/PLANTED-DASHES.md carries 3 em dashes; the budget is {EM_DASH_BUDGET} per file", True),
+            ("finding", "docs/PLANTED-INVISIBLE.md:1: carries U+200B, an invisible character", True),
+            ("finding", "docs/PLANTED-CITED.md:3: cites record 0001 by bare number", True),
+            ("finding", f"docs/PLANTED-BYTES.md:4: {FOREIGN_BYTE}", True),
+            ("finding", f"{declared} carries", False),
+            ("finding", f"{declared}:1: carries", False),
+            ("advice", f"{declared}:2: inflated vocabulary", False),
+        ]
+
+
+@contextmanager
+def tree_workflow() -> Generator[list[TreeDue]]:
+    """A workflow whose action is pinned by a name that can move."""
+    text = "on: push\njobs:\n  planted:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v7\n"
+    with planted_files({".github/workflows/PLANTED.yml": text.encode()}):
+        yield [("finding", ".github/workflows/PLANTED.yml:6: actions/checkout@v7 is pinned by a name that can move", True)]
+
+
+@contextmanager
+def tree_ignore() -> Generator[list[TreeDue]]:
+    """The ignore file without its working-tree lines, and with a folder it withholds, which a claim records an artifact in and a document links into: the first is a finding, and the other two are checks named as not run and never findings."""
+    number = free_numbers(ROOT / "docs/claims", 1)[0]
+    files = {
+        f"docs/claims/{number}-planted-withheld.md": tree_claim(number, "Supported", evidence="Recorded: one paid run, preserved as `planted-withheld/run.json`."),
+        "docs/PLANTED-LINKED.md": b"# Planted\n\nSee [the run](../planted-withheld/run.json) kept outside the tree.\n",
+    }
+
+    def changed_ignore(data: bytes) -> bytes:
+        kept = [line for line in data.decode("utf-8").splitlines() if line.strip() not in WORKING_TREE_DIRS]
+        return ("\n".join(kept) + "\n\n# Planted\nplanted-withheld/\n").encode("utf-8")
+
+    with borrowed(".gitignore", changed_ignore) as stands, planted_files(files if stands else {}):
+        if not stands:
+            print("ignore plants skipped: no .gitignore in this tree")
+        yield [
+            ("finding", ".gitignore: a second working tree's directory is ignored before it is created", True),
+            ("not run", f"check_recorded did not run on `planted-withheld/run.json` for docs/claims/{number}-planted-withheld.md", True),
+            ("not run", "check_record_links did not run on `../planted-withheld/run.json` for docs/PLANTED-LINKED.md", True),
+            ("finding", "planted-withheld/run.json", False),
+        ] if stands else []
+
+
+@contextmanager
+def tree_branch() -> Generator[list[TreeDue]]:
+    """A local branch main already holds."""
+    if not local_main():
+        print("stale branch plant skipped: no local branch named main")
+        yield []
+        return
+    plant_git(("branch", STALE_BRANCH, "main"), STALE_BRANCH_BACK)
+    try:
+        yield [("finding", f"branch {STALE_BRANCH} is already merged into main", True)]
+    finally:
+        unplant_git(STALE_BRANCH_BACK)
+
+
+@contextmanager
+def tree_upstream() -> Generator[list[TreeDue]]:
+    """An upstream file whose one open entry has no Kind line, in place of the tree's own or where it has none."""
+    text = (
+        "# Upstream\n\nAligned to Planted at 0123456789ab.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\n"
+        f"### {datetime.now(UTC).date().isoformat()} Planted entry\n\nPin: 0123456789ab\n\n"
+        "**What it is.** x.\n\n**How the work surfaced it.** x.\n\n**Why it is believed better.** x.\n\n**Records checked.** None.\n"
+    )
+    with borrowed("docs/UPSTREAM.md", lambda _: text.encode(), made=b""):
+        yield [("finding", "Planted entry: no Kind line", True)]
+
+
+@contextmanager
+def tree_state_file() -> Generator[list[TreeDue]]:
+    """The state file with a blocked entry past the horizon, six entries in flight and, where nothing is queued, an entry queued today, which no history has aged and no finding may call long-standing."""
+    state = ROOT / "STATE.md"
+    text = state.read_bytes().decode("utf-8").replace("\r\n", "\n") if state.is_file() else ""
+    today = datetime.now(UTC).date().isoformat()
+    six = "".join(f"- Planted in-flight work {n} ({today})\n" for n in range(NOW_CAP + 1))
+    plants = [("## Blocked\n", "## Blocked\n\n- Planted stale blocked work (2025-01-01)\n"), ("## Now\n", "## Now\n\n" + six)]
+    if any(old not in text for old, _ in plants):
+        print("STATE plants skipped: no STATE.md in this tree, or one without the sections the plants stand in")
+        yield []
+        return
+    for old, new in [*plants, ("## Next\n\n- Nothing queued.\n", f"## Next\n\n- Planted queued work, written today ({today})\n")]:
+        text = text.replace(old, new, 1)
+    with borrowed("STATE.md", lambda _: text.encode("utf-8")):
+        yield [
+            ("finding", f"against the {HORIZON_DAYS}-day horizon of Blocked", True),
+            ("finding", f"entries against the cap of {NOW_CAP}", True),
+            ("finding", "has stood unchanged", False),
+        ]
+
+
+@contextmanager
+def tree_record_edit() -> Generator[list[TreeDue]]:
+    """A line added to an accepted record the last commit holds."""
+    record = accepted_record()
+    if record is None:
+        print("immutability plant skipped: the last commit holds no accepted record of this project's own to plant on")
+        yield []
+        return
+    with borrowed(f"docs/decisions/{record.name}", lambda data: data + b"\nplanted body edit\n"):
+        yield [("finding", f"docs/decisions/{record.name}: edited beyond its Status line in the working tree", True)]
+
+
+@contextmanager
+def tree_passes() -> Generator[list[TreeDue]]:
+    """A counted pass whose log excludes a record without a reason, a pass with no Date line, a well-formed pass, a work read at abstract depth under a supported claim, two custom passes that ran the same blocks, and in the bibliography a retracted work under a supported claim, a preprint checked long ago and an entry with no standing."""
+    shallow, retracted = free_numbers(ROOT / "docs/claims", 2)
+    entries = PLANTED_SEED + (
+        b"- **planted7777**: Planted, P. 7777. A work withdrawn after it was entered. Source: retracted, noticed 2026-01-01.\n"
+        b"- **planted6666**: Planted, P. 6666. A preprint checked long ago. Source: preprint, checked 2020-01-01.\n"
+        b"- **planted5555**: Planted, P. 5555. A work entered with no standing.\n"
+    )
+    reviews = "docs/reviews/2026-01-01-planted-"
+    files = {
+        f"{reviews}no-date.md": REVIEW_TEMPLATE.replace("Date: 2026-01-01\n", "").encode(),
+        f"{reviews}legal-pass.md": REVIEW_TEMPLATE.encode(),
+        f"{reviews}shallow-pass.md": planted_reading("2026-01-01", "abstract").replace("planted9999", "planted8888").encode(),
+        f"{reviews}first-custom.md": planted_custom().encode(),
+        f"{reviews}second-custom.md": planted_custom().encode(),
+        f"docs/claims/{shallow}-planted-shallow-claim.md": SHALLOW_CLAIM.format(num=shallow, threats="- None named.").replace("planted9999", "planted8888").encode(),
+        f"docs/claims/{retracted}-planted-retracted-claim.md": SHALLOW_CLAIM.format(num=retracted, threats="- None named.").replace("planted9999", "planted7777").encode(),
+    }
+    with planted_logs() as (review, log), borrowed("docs/BIBLIOGRAPHY.md", lambda data: data + entries), planted_files(files):
+        review.write_text(COUNTED_TEMPLATE, encoding="utf-8")
+        log.write_text(SCREENING_LOG.format(header=LOG_HEADER, rows=ONE_PASSED + "| abstract | 10.2/planted | Planted 9998 | excluded |  |\n"), encoding="utf-8")
+        yield [
+            ("finding", "excludes a record without a reason", True),
+            ("finding", f"{reviews}no-date.md: no Date line", True),
+            ("finding", "planted-legal-pass", False),
+            ("advice", f"docs/claims/{shallow}-planted-shallow-claim.md: Evidence cites [planted8888], read at abstract depth in {reviews}shallow-pass.md", True),
+            ("advice", f"{reviews}first-custom.md: runs the custom chain", True),
+            ("advice", f"{reviews}second-custom.md: runs the custom chain", True),
+            ("advice", f"docs/claims/{retracted}-planted-retracted-claim.md: Evidence cites [planted7777], retracted since it was entered", True),
+            ("advice", "[planted6666]", True),
+            ("finding", "[planted5555] closes with no standing", True),
+        ]
+
+
+@contextmanager
+def tree_menu() -> Generator[list[TreeDue]]:
+    """The guide of a pass with a type in its table that the audit does not know."""
+    row = "| Browse | Nothing fits | Read | What it likes |\n| Custom |"
+    with borrowed("docs/PASSES.md", lambda data: changed(data.decode("utf-8"), ("| Custom |", row)).encode("utf-8")) as stands:
+        if not stands:
+            print("menu plant skipped: no docs/PASSES.md in this tree")
+        yield [("finding", "the table of types lists browse, a type this audit does not know", True)] if stands else []
+
+
+@contextmanager
+def tree_questions() -> Generator[list[TreeDue]]:
+    """A question appended to the questions file out of count."""
+    asked = asked_questions(ROOT)
+    plant = f"\n\n### {(asked[-1] if asked else 0) + 8}. A planted question?\n\n- Not yet conjectured.\n"
+    with borrowed(QUESTIONS_FILE, lambda data: data.rstrip(b"\n") + plant.encode()) as stands:
+        if not stands:
+            print("questions plant skipped: no questions file in this tree")
+        yield [("finding", "count from 1 without a gap", True)] if stands else []
+
+
+@contextmanager
+def tree_ledger() -> Generator[list[TreeDue]]:
+    """A row of the ledger of invariants whose holder git does not track."""
+    ledger = ROOT / "docs/INVARIANTS.md"
+    lines = ledger.read_text(encoding="utf-8", errors="replace").split("\n") if ledger.is_file() else []
+    if INVARIANTS_HEADER not in lines:
+        print("ledger plant skipped: no table of invariants in this tree")
+        yield []
+        return
+    at = lines.index(INVARIANTS_HEADER) + 2
+    planted = [*lines[:at], "| Planted claim with a ghost holder. | `docs/GHOST-PLANTED.md` | listed cases |", *lines[at:]]
+    with borrowed("docs/INVARIANTS.md", lambda _: "\n".join(planted).encode("utf-8")):
+        yield [("finding", f"docs/INVARIANTS.md:{at + 1}: holder docs/GHOST-PLANTED.md is not a tracked file", True)]
+
+
+@contextmanager
+def tree_copy() -> Generator[list[TreeDue]]:
+    """A record in the inherited folder and its body again under a number of the project's own; where the last commit holds that folder, the first is also one a re-alignment gained that no record cites."""
+    gained = free_number(ROOT / "docs/inherited", 1)
+    own = free_numbers(ROOT / "docs/decisions", 1)[0]
+    body = "\n\nStatus: Accepted\nDate: 2026-01-01\n\n## Decision\n\nPlanted twice.\n"
+    files = {
+        f"docs/inherited/{gained}-planted-template.md": (f"# {gained}. Planted template" + body).encode(),
+        f"docs/decisions/{own}-planted-template.md": (f"# {own}. Planted template" + body.replace("Status: Accepted", "Status: Superseded by 0999")).encode(),
+    }
+    stood = bool(git("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/inherited"))
+    if not stood:
+        print("disposition plant skipped: the last commit holds no inherited folder, so no record can be one a re-alignment gained")
+    with planted_files(files):
+        yield [
+            ("finding", f"docs/decisions/{own}-planted-template.md: is the template's record docs/inherited/{gained}-planted-template.md", True),
+            *([("finding", f"docs/inherited/{gained}-planted-template.md: gained by a re-alignment", True)] if stood else []),
+        ]
+
+
+@contextmanager
+def tree_guide() -> Generator[list[TreeDue]]:
+    """A banned word on a last line appended to the guide. It enters last, since a plant that gave the guide's index a row after it would move its line."""
+    with borrowed("AGENTS.md", lambda data: data + b"\nWe delve into it here.\n") as stands:
+        line = (ROOT / "AGENTS.md").read_bytes().count(b"\n") if stands else 0
+        yield [("advice", f"AGENTS.md:{line}: inflated vocabulary or weasel attribution, 'delve'", True)] if stands else []
+
+
+@contextmanager
+def tree_elsewhere() -> Generator[list[TreeDue]]:
+    """Nothing planted: what a run over an empty folder must not say while the plants above stand in the tree, since a rule that reads this tree's own files is silent of every other folder."""
+    yield [("another folder", "lanted", False), ("another folder", "LANTED", False), ("another folder", "edited beyond its Status line", False)]
+
+
+TREE_PLANTS: tuple[Callable[[], contextlib.AbstractContextManager[list[TreeDue]]], ...] = (
+    tree_document,
+    tree_records,
+    tree_arrow,
+    tree_tracked,
+    tree_workflow,
+    tree_ignore,
+    tree_branch,
+    tree_upstream,
+    tree_state_file,
+    tree_record_edit,
+    tree_passes,
+    tree_menu,
+    tree_questions,
+    tree_ledger,
+    tree_copy,
+    tree_guide,
+    tree_elsewhere,
+)
+
+
+def tree_said() -> tuple[list[tuple[str, TreeDue]], dict[str, list[str]]]:
+    """Every plant's dues, each under its plant's name, and what one run of the whole audit says with all of them standing, its findings, its advice and the checks it names as not run, beside what a run over an empty folder says meanwhile."""
+    with contextlib.ExitStack() as stack:
+        due = [(plant.__name__, one) for plant in TREE_PLANTS for one in stack.enter_context(plant())]
+        with run_memory():
+            problems, advice = run(ROOT)
+            said = {"finding": problems, "advice": advice, "not run": unrun_checks(ROOT)}
+        with tempfile.TemporaryDirectory() as scratch:
+            said["another folder"] = [line for lines in run(Path(scratch)) for line in lines]
+    return due, said
+
+
+def prove_tree_plants() -> int:
+    """With one plant for each check standing in the tree itself, all at once, one run of the whole audit raises every finding and every advice the plants are due and names the checks a withheld path keeps from running, and it raises none of what the few legal plants among them must not; a run over an empty folder meanwhile says nothing of any plant; every plant leaves and every borrowed file comes back byte for byte."""
+    due, said = tree_said()
+    among = {"finding": "the findings", "advice": "the advice", "not run": "the checks named as not run", "another folder": "what a run over an empty folder says"}
+    failures = 0
+    for name, (where, words, wanted) in due:
+        if any(words in line for line in said[where]) != wanted:
+            failures += broken(f"with every plant standing in the tree, {words!r} was {'not said' if wanted else 'said'} among {among[where]}, against what {name} is due")
+    return failures
+
+
 # The proofs that plant in the index, each of which an index git cannot write must stop before the audit runs.
 INDEX_PROOFS = (
-    prove_tracked_plants,
-    prove_owned_citation_line,
-    prove_record_dashes,
-    prove_declared_dashes,
-    prove_foreign_bytes,
-    prove_inherited_record,
-    prove_spelling_reach,
+    prove_tree_plants,
     prove_landed_choice,
 )
 
@@ -5611,17 +7015,6 @@ def prove_exit_status() -> int:
     return failures
 
 
-def prove_no_remote_report() -> int:
-    """A repository naming no remote reports the workflow as not run; the rehearsal's child is where this fires."""
-    if git("remote"):
-        print("no-remote report skipped: this repository names a remote, so the rehearsal's child proves it")
-        return 0
-    if any("names no remote" in line for line in unrun_checks(ROOT)):
-        return 0
-    print("WRONG: a repository with no remote did not report the workflow as not run")
-    return 1
-
-
 # Every rule that binds from its arrival, with the scope sentence that dates it, beside the immutability
 # scope, which the proof reports as skipped rather than passed while it has not reached history.
 ANCHORED_SCOPES = (
@@ -5665,152 +7058,6 @@ def prove_empty_tree() -> int:
             print("WRONG: an empty tree raised no missing-document problem")
             return 1
     return 0
-
-
-def prove_ignore_plant() -> int:
-    """Dropping the working-tree lines from the ignore file raises the finding, and the bytes come back."""
-    ignore = ROOT / ".gitignore"
-    if not ignore.exists():
-        print("ignore plant skipped: no .gitignore in this tree")
-        return 0
-    original = ignore.read_bytes()
-    kept = [line for line in original.decode("utf-8").splitlines() if line.strip() not in WORKING_TREE_DIRS]
-    ignore.write_text("\n".join(kept) + "\n", encoding="utf-8")
-    try:
-        problems, _ = run(ROOT)
-        if any("Working trees section" in p for p in problems):
-            return 0
-        print("WRONG: ignore plant did not raise the Working trees finding")
-        return 1
-    finally:
-        ignore.write_bytes(original)
-
-
-def prove_withheld_artifact() -> int:
-    """A recorded artifact the ignore file keeps outside the tree is named as not run, present or absent, and never judged; one merely untracked is."""
-    ignore = ROOT / ".gitignore"
-    if not ignore.exists():
-        print("withheld plant skipped: no .gitignore in this tree")
-        return 0
-    claims = ROOT / "docs/claims"
-    number = free_number(claims, 930)
-    claim = claims / f"{number}-planted-withheld.md"
-    artifact = ROOT / "docs/planted-withheld.json"
-    original = ignore.read_bytes()
-    failures = 0
-    try:
-        claim.write_text(
-            ADVISORY_BODY.format(
-                num=number,
-                status="Supported",
-                evidence="Recorded: one paid run, preserved as `docs/planted-withheld.json` and `planted-withheld/run.json`.",
-            ),
-            encoding="utf-8",
-        )
-        artifact.write_text("{}\n", encoding="utf-8")
-        failures += expect_finding(run(ROOT)[0], "`docs/planted-withheld.json`, which the tree does not hold", "a recorded artifact never added")
-        ignore.write_bytes(original.rstrip(b"\n") + b"\n\n# Planted\ndocs/planted-withheld.json\nplanted-withheld/\n")
-        problems, unrun = run(ROOT)[0], unrun_checks(ROOT)
-        failures += expect_withheld(problems, unrun, claim.name, "`docs/planted-withheld.json`", "present on this machine")
-        failures += expect_withheld(problems, unrun, claim.name, "`planted-withheld/run.json`", "absent from this machine")
-        artifact.unlink()
-        problems, unrun = run(ROOT)[0], unrun_checks(ROOT)
-        failures += expect_withheld(problems, unrun, claim.name, "`docs/planted-withheld.json`", "absent from this machine")
-    finally:
-        ignore.write_bytes(original)
-        artifact.unlink(missing_ok=True)
-        claim.unlink(missing_ok=True)
-    return failures
-
-
-def expect_withheld(problems: list[str], unrun: list[str], name: str, token: str, where: str) -> int:
-    """Zero when the not-run list names the withheld token for the record with where it lies and no verdict names it."""
-    named = [line for line in unrun if token in line and name in line]
-    judged = [p for p in problems if token in p]
-    if named and all(where in line for line in named) and not judged:
-        return 0
-    print(f"WRONG: withheld {token} expected {where!r}: not run {named}, judged {judged}")
-    return 1
-
-
-def prove_withheld_link() -> int:
-    """A relative link whose target the ignore file covers is named as not run, absent or present, and never a dead link."""
-    ignore = ROOT / ".gitignore"
-    if not ignore.exists():
-        print("withheld link plant skipped: no .gitignore in this tree")
-        return 0
-    document = ROOT / "docs/PLANTED.md"
-    target = ROOT / "planted-withheld/run.json"
-    original = ignore.read_bytes()
-    failures = 0
-    try:
-        document.write_text("# Planted\n\nSee [the run](../planted-withheld/run.json) kept outside the tree.\n", encoding="utf-8")
-        ignore.write_bytes(original.rstrip(b"\n") + b"\n\n# Planted\nplanted-withheld/\n")
-        problems, unrun = run(ROOT)[0], unrun_checks(ROOT)
-        failures += expect_withheld(problems, unrun, "docs/PLANTED.md", "`../planted-withheld/run.json`", "absent from this machine")
-        target.parent.mkdir(exist_ok=True)
-        target.write_text("{}\n", encoding="utf-8")
-        problems, unrun = run(ROOT)[0], unrun_checks(ROOT)
-        failures += expect_withheld(problems, unrun, "docs/PLANTED.md", "`../planted-withheld/run.json`", "present on this machine")
-    finally:
-        ignore.write_bytes(original)
-        document.unlink(missing_ok=True)
-        target.unlink(missing_ok=True)
-        if target.parent.exists() and not any(target.parent.iterdir()):
-            target.parent.rmdir()
-    return failures
-
-
-def prove_withheld_symlink() -> int:
-    """A recorded artifact reached through an ignored symbolic link is withheld, judged by the link git answers for, and never a verdict."""
-    ignore = ROOT / ".gitignore"
-    if not ignore.exists():
-        print("withheld symlink plant skipped: no .gitignore in this tree")
-        return 0
-    link = ROOT / "docs/planted-link"
-    claims = ROOT / "docs/claims"
-    number = free_number(claims, 940)
-    claim = claims / f"{number}-planted-linked.md"
-    original = ignore.read_bytes()
-    with tempfile.TemporaryDirectory() as scratch:
-        (Path(scratch) / "run.json").write_text("{}\n", encoding="utf-8")
-        try:
-            link.symlink_to(scratch, target_is_directory=True)
-        except OSError:
-            print("withheld symlink plant skipped: this machine cannot create a symbolic link")
-            return 0
-        try:
-            ignore.write_bytes(original.rstrip(b"\n") + b"\n\n# Planted\ndocs/planted-link\n")
-            claim.write_text(
-                ADVISORY_BODY.format(num=number, status="Supported", evidence="Recorded: one paid run, preserved as `docs/planted-link/run.json`."),
-                encoding="utf-8",
-            )
-            problems, unrun = run(ROOT)[0], unrun_checks(ROOT)
-            return expect_withheld(problems, unrun, claim.name, "`docs/planted-link/run.json`", "present on this machine")
-        finally:
-            ignore.write_bytes(original)
-            claim.unlink(missing_ok=True)
-            link.unlink(missing_ok=True)
-
-
-def prove_unrun_report() -> int:
-    """Hiding a check's need names the check as not run, and the file comes back."""
-    state = ROOT / "STATE.md"
-    if not state.exists():
-        print("unrun plant skipped: no STATE.md in this tree")
-        return 0
-    if any("check_state did not run" in line for line in unrun_checks(ROOT)):
-        print("WRONG: check_state was reported as not run while STATE.md is present")
-        return 1
-    original = state.read_bytes()
-    state.unlink()
-    try:
-        if any("check_state did not run" in line for line in unrun_checks(ROOT)):
-            return 0
-        print("WRONG: hiding STATE.md did not report check_state as not run")
-        return 1
-    finally:
-        state.write_bytes(original)
 
 
 def unrun_proofs(source: str) -> list[str]:
@@ -5899,69 +7146,56 @@ def selftest() -> int:
         prove_proof_count,
         prove_unrun_proofs,
         prove_plant_folders,
-        prove_single_plants,
-        prove_orphan_plant,
-        prove_legal_plants,
-        prove_unlisted_claim,
-        prove_review_plants,
-        prove_extension_plants,
-        prove_screening_plants,
-        prove_counted_plants,
-        prove_menu_plants,
-        prove_question_plants,
-        prove_shallow_read_advice,
-        prove_custom_chain_advice,
-        prove_standing_plants,
-        prove_movement,
-        prove_quiet_move,
-        prove_tracked_plants,
-        prove_owned_citation_line,
-        prove_record_dashes,
-        prove_declared_dashes,
-        prove_foreign_bytes,
-        prove_inherited_record,
-        prove_upstream_plants,
+        prove_pass_points,
+        prove_menu_points,
+        prove_ledger_points,
+        prove_source_points,
+        prove_arrow_points,
+        prove_manifest_reads,
+        prove_recorded_lines,
+        prove_shallow_points,
+        prove_custom_points,
+        prove_custom_history,
+        prove_screening_points,
+        prove_review_folder,
+        prove_rule_arrivals,
+        prove_recorded_points,
+        prove_linked_artifact,
+        prove_pinned_history,
+        prove_record_history,
+        prove_planted_project,
+        prove_clean_project,
+        prove_splice_points,
+        prove_form_points,
+        prove_unlanded_advice,
+        prove_branch_edges,
+        prove_run_memory,
+        prove_inquiry_project,
+        prove_ignore_points,
+        prove_bare_ledger,
+        prove_other_root,
+        prove_reference_points,
+        prove_link_bearers,
+        prove_withheld_points,
+        prove_upstream_points,
         prove_workflow_names,
-        prove_invariant_plants,
-        prove_figure_pair,
-        prove_citation_plant,
         prove_key_form,
-        prove_dense_plant,
-        prove_vocabulary_plant,
-        prove_splice_advice,
         prove_spelling_plant,
-        prove_untracked_spelling,
-        prove_spelling_reach,
+        prove_spelling_batches,
+        prove_reach_limits,
         prove_refused_index,
-        prove_ignored_term,
-        prove_duplicate_numbers,
         prove_landed_choice,
-        prove_immutability,
-        prove_bullet_edit,
-        prove_manifest_edit,
-        prove_link_repair,
-        prove_ignored_path,
-        prove_returned_ignore,
         prove_edition_halves,
-        prove_record_link_plant,
-        prove_state_plants,
         prove_state_points,
-        prove_queue_age,
+        prove_living_points,
+        prove_queue_firing,
         prove_alignment,
         prove_plain_locale,
         prove_folder_named_as_file,
         prove_red_exit,
-        prove_template_copy,
-        prove_disposition,
         prove_anchors,
-        prove_ignore_plant,
-        prove_stale_branch,
         prove_refused_branch,
-        prove_no_remote_report,
-        prove_unrun_report,
-        prove_withheld_artifact,
-        prove_withheld_link,
-        prove_withheld_symlink,
+        prove_tree_plants,
         prove_empty_tree,
     )
     failures, unproven = run_proofs(proofs)
