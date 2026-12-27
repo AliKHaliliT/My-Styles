@@ -1,0 +1,62 @@
+# Breaks of Loft/scripts/audit_design.py that its proofs let pass, each one judged and accepted for the reason under it.
+# The tool that reads this file is scripts/break_points.py, and its opening words say how a line is written.
+
+ALIGNED | pattern | anchor ^ dropped
+    The search of history that follows asks for the line at the start of its own line as well, so a line with words before it finds no commit and nothing is held from it.
+
+MEASURE_NAME | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+TEST_NAME | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+RELEASE_LINES | pattern | quantifier * after '][^<>\\[\\]{}]' changed, the part must be present
+    The class takes a line break too, so a name of one letter is followed by what the record holds below it, and the part is never absent.
+
+git | argument | `text=` dropped from `subprocess.run(["git", *args], cwd=root, capture_output=True, text=...`
+    The call names an encoding, and with one it reads text whether this word is there or not.
+
+git | argument | `check=` dropped from `subprocess.run(["git", *args], cwd=root, capture_output=True, text=...`
+    Without the word the call does what the word says, and lets a failing status be read.
+
+git | constant | True becomes False #2
+    This is the word that asks for text, and the encoding named beside it asks the same.
+
+tracked_files | guard | the filter `path` lets everything through
+    The name with nothing in it, which follows the last separator, names the root, and the root is no file and holds no guide.
+
+is_sentence | condition | `bool(value.strip())` ignored in `isinstance(value, str) and bool(value.strip()) and value.strip().endswith(".")`
+    Words that are spaces alone do not close with a full stop either.
+
+check_accepted | argument | the first two arguments of `max(latest, day)` swapped
+    The later of two days is the same whichever is named first.
+
+landing_base | condition | `None` ignored in `git(root, "merge-base", "HEAD", ref).strip() or None`
+    Only a branch that shares no commit with main reads differently. Held by review.
+
+check_measures | guard | the check `not isinstance(measure, str)` never fires, so its continue is lost
+    A requirement with no measure is already a finding of the brief, and what this adds says the same of the measures ledger.
+
+check_measures | condition | `held` ignored in `held and not (root / MEASURES).read_text(encoding="utf-8", errors="replace").replace("\...`
+    Every text starts with the empty one, so a ledger main does not hold yet is passed with the test or without it.
+
+check_tools | guard | the filter `isinstance(tool, str)` lets everything through
+    A tool that is no word is already a finding of the brief, and what this adds says the same of the tools ledger.
+
+check_tools | condition | `not command` ignored in `not isinstance(command, list) or not command or not all(isinstance(part, str) for part ...`
+    An empty list holds no slot, so the last test of the line refuses it as well.
+
+freeze_base | guard | the check `not born or not binding` never fires, so its return is lost
+    With either commit missing, the comparison that follows has no commit to read from and finds nothing, as the guard would have. Held by review for a tree whose audit has no history of its own.
+
+freeze_base | condition | `not born` ignored in `not born or not binding`
+    With either commit missing, the comparison that follows has no commit to read from and finds nothing, as the guard would have. Held by review for a tree whose audit has no history of its own.
+
+freeze_base | condition | `not binding` ignored in `not born or not binding`
+    With either commit missing, the comparison that follows has no commit to read from and finds nothing, as the guard would have. Held by review for a tree whose audit has no history of its own.
+
+check_freeze | condition | `path` ignored in `path and path not in carried`
+    A line with no path in it gives the empty name, which every text holds, so the other half of the test passes it over.
+
+main | side-effect | `print(f"{len(unrun)} check(s) did not run on this tree, each named with what it needs:")` never happens
+    The line heads the list under it and says nothing the list does not.

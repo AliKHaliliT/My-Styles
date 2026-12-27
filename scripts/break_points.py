@@ -37,11 +37,13 @@ repeats or for words that decide nothing. A line that begins with # is a comment
 
 Usage: break_points.py [NAME...] [--workers=N]   break the targets named, or every target
        break_points.py --list [NAME...]          print the breaks of the targets and run nothing
+       break_points.py --targets                 print the targets' names as a list a workflow reads
        break_points.py --selftest                prove the tool on a tree of its own making
 """
 
 import ast
 import io
+import json
 import os
 import re
 import shutil
@@ -827,6 +829,12 @@ TARGETS: dict[str, Target] = {
         ((("{python}", "scripts/audit_treasury.py", "--selftest"), "The treasury audit's checks fire on every planted defect and pass a sound index."), (("{python}", "scripts/audit_treasury.py"), "The index of shared names matches the findings"), FAMILY_RUN),
         "scripts/breaks/treasury.txt",
     ),
+    # The design audit is one of the family's tools as well, so the family audit's run is a step of its proof.
+    "design": Target(
+        "Loft/scripts/audit_design.py",
+        ((("{python}", "Loft/scripts/audit_design.py", "--selftest"), "plants rightly: every rule fires."), (("{python}", "Loft/scripts/audit_design.py"), "The design's ledgers agree with the six rules"), FAMILY_RUN),
+        "scripts/breaks/design.txt",
+    ),
 }
 
 
@@ -1309,13 +1317,14 @@ def prove_refusals() -> int:
 
 
 def prove_red_exit() -> int:
-    """A copy of this tool in a tree of the proof's own making ends clean and counts its breaks where the ledger accepts every one that passes, and names what is wrong and ends with a failing status where the ledger lacks a line, is missing or cannot be read, where the tree is unfit, where a target has no ledger, and where a word is no target or option; asked to list, it prints the breaks and runs nothing."""
+    """A copy of this tool in a tree of the proof's own making ends clean and counts its breaks where the ledger accepts every one that passes, and names what is wrong and ends with a failing status where the ledger lacks a line, is missing or cannot be read, where the tree is unfit, where a target has no ledger, and where a word is no target or option; asked to list, it prints the breaks and runs nothing, and asked for its targets, it names each."""
     whole, short = ledger_of(PLANTED_PASSES), ledger_of(PLANTED_PASSES[:-1])
     counted = f"family: {PLANTED_COUNT} breaks of scripts/audit_family.py, {PLANTED_COUNT - len(PLANTED_PASSES)} caught and {len(PLANTED_PASSES)} passed"
     runs: tuple[tuple[str | None, str, tuple[str, ...], int, tuple[str, ...]], ...] = (
         (whole, "", ("family", "--workers=2"), 0, (counted, "Every break the proofs let pass is a judged one.")),
         (short, "", ("family", "--workers=1"), 1, (f"{PLANTED_PASSES[-1]}\n    passes its proofs and stands on no line of scripts/breaks/family.txt", "1 problem(s). A break passes that nobody judged, or a ledger names what is no longer so.")),
-        (whole, "", (), 1, (counted, "scripts/breaks/treasury.txt: missing; the target treasury has no ledger", "1 problem(s).")),
+        (whole, "", (), 1, (counted, *(f"{target.ledger}: missing; the target {name} has no ledger" for name, target in TARGETS.items() if name != "family"), f"{len(TARGETS) - 1} problem(s).")),
+        (whole, "", ("--targets",), 0, (json.dumps(list(TARGETS)),)),
         (None, "", ("family",), 1, ("scripts/breaks/family.txt: missing; the target family has no ledger",)),
         ("words that name no break\n", "", ("family",), 1, ("scripts/breaks/family.txt:1: a line at the margin names a break",)),
         (whole, "work/left.txt", ("family",), 1, ("scripts/audit_family.py: its proof fails on the tree as it stands",)),
@@ -1362,10 +1371,13 @@ def main() -> int:
     names = [word for word in words if not word.startswith("--")] or list(TARGETS)
     options = [word for word in words if word.startswith("--")]
     workers = [word.removeprefix("--workers=") for word in options if word.startswith("--workers=")]
-    strangers = [name for name in names if name not in TARGETS] + [word for word in options if word != "--list" and not word.startswith("--workers=")] + [f"--workers={count}" for count in workers if not count.isdigit() or int(count) < 1]
+    strangers = [name for name in names if name not in TARGETS] + [word for word in options if word not in ("--list", "--targets") and not word.startswith("--workers=")] + [f"--workers={count}" for count in workers if not count.isdigit() or int(count) < 1]
     if strangers:
-        print(f"{', '.join(strangers)}: not a target or an option of this tool; the targets are {', '.join(TARGETS)}, and the options --list, --workers=N and --selftest")
+        print(f"{', '.join(strangers)}: not a target or an option of this tool; the targets are {', '.join(TARGETS)}, and the options --list, --targets, --workers=N and --selftest")
         return 1
+    if "--targets" in options:
+        print(json.dumps(list(TARGETS)))
+        return 0
     if "--list" in options:
         for name in names:
             print("\n".join(names_of(breaks_of((ROOT / TARGETS[name].file).read_bytes()))))

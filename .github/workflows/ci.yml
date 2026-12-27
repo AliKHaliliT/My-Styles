@@ -141,14 +141,38 @@ jobs:
           ruff check --isolated --preview --config "lint.explicit-preview-rules = true" --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/cut_edition.py' = ['RUF100']}" scripts Quiver/scripts
           mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/break_points.py scripts/rehearse_adoption.py scripts/take_chain.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py
 
-  # A proof shows that a rule fires, and this job asks whether the proofs would notice the rule going wrong. The
-  # tool changes each root audit at one point at a time, in copies under the runner's temporary folder, and every
-  # break the audit's proofs let pass must stand on that audit's ledger with the reason it is accepted.
-  breaks:
-    name: Breaks
+  # The tool that breaks the family's checks names its own targets, so a target it gains is asked for below
+  # without a second list to keep.
+  break-targets:
+    name: Break targets
     runs-on: ubuntu-latest
     needs: landing
     if: ${{ needs.landing.outputs.verified != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    outputs:
+      names: ${{ steps.named.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: "3.14"
+      - name: Name the targets
+        id: named
+        run: echo "names=$(python scripts/break_points.py --targets)" >> "$GITHUB_OUTPUT"
+
+  # A proof shows that a rule fires, and these jobs ask whether the proofs would notice the rule going wrong. The
+  # tool changes one of the family's checks at one point at a time, in copies under the runner's temporary folder,
+  # and every break the check's proofs let pass must stand on that check's ledger with the reason it is accepted.
+  # Each target is a job of its own, side by side, and every one runs to its end.
+  breaks:
+    name: Breaks
+    runs-on: ubuntu-latest
+    needs: [landing, break-targets]
+    if: ${{ needs.landing.outputs.verified != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Where the job above gave no names, the one name asked for here is no target, and the tool refuses it.
+        target: ${{ fromJSON(needs.break-targets.outputs.names || '["no-target-named"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -160,7 +184,7 @@ jobs:
         # The step reads the selftest's closing words, so a selftest that ends clean without having run is no pass.
         run: python scripts/break_points.py --selftest | tee /dev/stderr | grep -q "The tool lists, asks, judges and fails as it should."
       - name: Every break the proofs let pass is a judged one
-        run: python scripts/break_points.py
+        run: python scripts/break_points.py ${{ matrix.target }}
 
   # The audits are proven where they run. A child is built from each template, shaped the way
   # adoption shapes it, with the records in an inherited folder, its own numbering after them, an
