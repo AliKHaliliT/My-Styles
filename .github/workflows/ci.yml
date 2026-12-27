@@ -162,7 +162,8 @@ jobs:
   # A proof shows that a rule fires, and these jobs ask whether the proofs would notice the rule going wrong. The
   # tool changes one of the family's checks at one point at a time, in copies under the runner's temporary folder,
   # and every break the check's proofs let pass must stand on that check's ledger with the reason it is accepted.
-  # Each target is a job of its own, side by side, and every one runs to its end.
+  # Each target is a job of its own, side by side, and every one runs to its end, and a target whose run is long
+  # is cut into shares, each a job as well.
   breaks:
     name: Breaks
     runs-on: ubuntu-latest
@@ -180,6 +181,14 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.14"
+      - name: What the proofs call, and the main they read against
+        run: |
+          # The docs audit proves its rules only over a clean tree of the package seat, which takes that seat's
+          # development tools and what its package imports, and its proof of a landed branch skips where the
+          # checkout holds no main of its own.
+          python -c "import tomllib; p = tomllib.load(open('Keel/pyproject.toml', 'rb')); print('\n'.join(p['project'].get('dependencies', []) + p.get('dependency-groups', {}).get('dev', [])))" > "$RUNNER_TEMP/proof-requirements.txt"
+          python -m pip install --quiet -r "$RUNNER_TEMP/proof-requirements.txt"
+          git rev-parse --verify --quiet refs/heads/main > /dev/null || git branch main origin/main
       - name: The tool proves itself
         # The step reads the selftest's closing words, so a selftest that ends clean without having run is no pass.
         run: python scripts/break_points.py --selftest | tee /dev/stderr | grep -q "The tool lists, asks, judges and fails as it should."

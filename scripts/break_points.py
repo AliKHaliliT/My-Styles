@@ -29,6 +29,20 @@ Nothing is written to the working tree. Every break is made in a copy of the tra
 the system's temporary folder, a copy is put back as it was after each break, and the copies are
 removed at the end.
 
+A text the tree keeps in several places is one target, and each break is made in every copy of it
+at once, so the copies must agree before any break is made. A proof may need a command to end
+clean before it is asked, a tool on the path or a branch the repository holds, and a tree where
+one does not is refused with the need named, since a proof that skips its plants passes breaks it
+would have caught.
+
+A long run is cut into shares, one for each job of several. The breaks of one scope all fall in
+one share, so every line of a ledger is judged where its breaks are asked, and the shares together
+ask every break once.
+
+A step is handed no input. A break can leave a check reading what it was never meant to read, and
+a proof that then read the input of whoever started the run would end or wait by how it was
+started, so one tree would give two verdicts.
+
 A ledger is a text file. A line that begins at the margin names a break by its scope, its kind and
 its words, as this tool prints them, and the indented lines under it give the reason it is
 accepted. A star in place of the words covers every break of that scope and kind, and a star in
@@ -36,8 +50,9 @@ place of the kind as well covers the whole scope, for a table whose rows nothing
 repeats or for words that decide nothing. A line that begins with # is a comment.
 
 Usage: break_points.py [NAME...] [--workers=N]   break the targets named, or every target
+       break_points.py NAME --share=K/N          break the Kth of N shares of a target's breaks
        break_points.py --list [NAME...]          print the breaks of the targets and run nothing
-       break_points.py --targets                 print the targets' names as a list a workflow reads
+       break_points.py --targets                 print the runs a workflow asks for, each a job
        break_points.py --selftest                prove the tool on a tree of its own making
 """
 
@@ -811,13 +826,20 @@ def names_of(breaks: list[Break]) -> list[str]:
 type Step = tuple[tuple[str, ...], str]
 
 
+# A command a proof needs to end clean before it is asked, written and run as a step's command is.
+type Need = tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class Target:
-    """One file to break, the steps of its proof and its ledger."""
+    """One text to break, the steps of its proof and its ledger; and where they apply, the other files that hold the same text, each broken with it, the commands that must end clean before the proof is asked, and the number of shares its run is cut into."""
 
     file: str
     steps: tuple[Step, ...]
     ledger: str
+    carries: tuple[str, ...] = ()
+    needs: tuple[Need, ...] = ()
+    shares: int = 1
 
 
 FAMILY_RUN: Step = (("{python}", "scripts/audit_family.py"), "The family's shared law is one text and every carried copy matches its original.")
@@ -834,6 +856,18 @@ TARGETS: dict[str, Target] = {
         "Loft/scripts/audit_design.py",
         ((("{python}", "Loft/scripts/audit_design.py", "--selftest"), "plants rightly: every rule fires."), (("{python}", "Loft/scripts/audit_design.py"), "The design's ledgers agree with the six rules"), FAMILY_RUN),
         "scripts/breaks/design.txt",
+    ),
+    # The docs audit is one text in four seats, and the family audit holds each carried copy to the original, so a
+    # break is made in every copy and the proof is the original's own, its selftest and its run, with the family
+    # audit's run after them. That selftest plants what it can and names what it skips, so the proof needs the
+    # speller on the path and a local main, without which two of its proofs skip, and its run is cut into shares.
+    "docs": Target(
+        "Keel/scripts/audit_docs.py",
+        ((("{python}", "Keel/scripts/audit_docs.py", "--selftest"), "every rule fires"), (("{python}", "Keel/scripts/audit_docs.py"), "The tree agrees with its own conventions"), FAMILY_RUN),
+        "scripts/breaks/docs.txt",
+        carries=("ArchtypeCore/scripts/audit_docs.py", "Quiver/arrows/coinwise/scripts/audit_docs.py", "Loft/scripts/audit_docs.py"),
+        needs=(("codespell", "--version"), ("git", "rev-parse", "--verify", "--quiet", "refs/heads/main")),
+        shares=20,
     ),
 }
 
@@ -957,12 +991,17 @@ def mend(copy: Path, pristine: Path, stands: dict[str, Span], kept: set[str]) ->
             stands[rel] = (status.st_size, status.st_mtime_ns)
 
 
+def command_of(words: tuple[str, ...]) -> list[str]:
+    """A step's or a need's command as it is run, with this interpreter where it says {python}."""
+    return [sys.executable if word == "{python}" else word for word in words]
+
+
 def passes(copy: Path, steps: tuple[Step, ...], limit: float) -> bool:
     """Whether every step of a proof ends clean in a copy and prints its words; a step that outlasts its limit has not passed."""
     for command, words in steps:
         try:
-            # The command is a target's own, written in this file, and the interpreter is this one.
-            done = subprocess.run([sys.executable if word == "{python}" else word for word in command], cwd=copy, env=quiet_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=limit)
+            # The command is a target's own, written in this file, and the interpreter is this one. It reads from nowhere.
+            done = subprocess.run(command_of(command), cwd=copy, env=quiet_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=limit)
         except subprocess.TimeoutExpired:
             return False
         if done.returncode != 0 or words not in done.stdout:
@@ -970,25 +1009,62 @@ def passes(copy: Path, steps: tuple[Step, ...], limit: float) -> bool:
     return True
 
 
-def ask(target: Target, source: bytes, pristine: Path, limit: float, copy: Path, share: list[tuple[str, Break]]) -> list[str]:
-    """Ask the proof of each break of a share in one copy of the tree, one at a time, the copy put back after each; the names of the breaks that passed."""
+def unmet(root: Path, target: Target) -> str:
+    """Why a target cannot be judged in a tree before any break is made, or nothing: a place that is to hold the target's text and does not, or a command its proof needs that does not end clean there."""
+    source = (root / target.file).read_bytes()
+    for rel in target.carries:
+        if not (root / rel).is_file() or (root / rel).read_bytes() != source:
+            return f"{rel}: does not hold the text of {target.file}, and a text the tree keeps in several places is broken in every one at once, so bring the copies level first"
+    for need in target.needs:
+        try:
+            # The command is a target's own, written in this file. It reads from nowhere.
+            ended = subprocess.run(command_of(need), cwd=root, env=quiet_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=600.0).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            ended = 1
+        if ended != 0:
+            return f"{target.file}: its proof needs `{' '.join(need)}` to end clean in this tree, and it does not, so no break can be judged"
+    return ""
+
+
+def dealt(names: list[str], count: int) -> dict[str, int]:
+    """The share each scope's breaks fall in, counted from zero: the scopes are dealt largest first, each to the share that holds the fewest breaks so far, so no scope is cut and the dealing is the same on every machine."""
+    sizes: dict[str, int] = {}
+    for name in names:
+        scope = name.split(" | ", 1)[0]
+        sizes[scope] = sizes.get(scope, 0) + 1
+    held = [0] * count
+    owner: dict[str, int] = {}
+    for scope in sorted(sizes, key=lambda scope: (-sizes[scope], scope)):
+        owner[scope] = held.index(min(held))
+        held[owner[scope]] += sizes[scope]
+    return owner
+
+
+def ask(target: Target, source: bytes, pristine: Path, limit: float, copy: Path, lot: list[tuple[str, Break]]) -> list[str]:
+    """Ask the proof of each break of a lot in one copy of the tree, one at a time, the break made in every place that holds the text and the copy put back after each; the names of the breaks that passed."""
     stands, kept = standing(copy)
     passed: list[str] = []
-    for name, one in share:
-        (copy / target.file).write_bytes(broken(source, one))
+    for name, one in lot:
+        for rel in (target.file, *target.carries):
+            (copy / rel).write_bytes(broken(source, one))
         if passes(copy, target.steps, limit):
             passed.append(name)
         mend(copy, pristine, stands, kept)
     return passed
 
 
-def campaign(root: Path, target: Target, workers: int) -> tuple[list[str], set[str]] | str:
-    """Every break of a target's file by its name, and the names of those its proof lets pass; or the reason nothing could be judged."""
+def campaign(root: Path, target: Target, workers: int, share: tuple[int, int] = (1, 1)) -> tuple[list[str], set[str], set[str]] | str:
+    """Every break of one share of a target's text by its name, the names of those its proof lets pass, and the scopes the other shares hold; or the reason nothing could be judged. The share is its place among its count, the one share of one being the whole."""
     if not (root / ".git").is_dir():
         return f"{target.file}: the tree keeps its repository somewhere else, as a linked working tree does, so no copy of it can answer for it; run this from a tree that holds its own"
+    refused = unmet(root, target)
+    if refused:
+        return refused
     source = (root / target.file).read_bytes()
     breaks = breaks_of(source)
     names = names_of(breaks)
+    owner = dealt(names, share[1])
+    named = [(name, one) for name, one in zip(names, breaks, strict=True) if owner[one.scope] == share[0] - 1]
     files = tracked(root)
     with tempfile.TemporaryDirectory(prefix="break-points-") as scratch:
         pristine = Path(scratch) / "pristine"
@@ -999,32 +1075,38 @@ def campaign(root: Path, target: Target, workers: int) -> tuple[list[str], set[s
         if not passes(sound, target.steps, 600.0):
             return f"{target.file}: its proof fails on the tree as it stands, so no break can be judged"
         limit = max(60.0, 10 * (time.monotonic() - began))
-        named = list(zip(names, breaks, strict=True))
         count = max(1, min(workers, len(named)))
-        shares = [named[index::count] for index in range(count)]
+        lots = [named[index::count] for index in range(count)]
         copies = [Path(scratch) / f"copy{index}" for index in range(count)]
         # The copies are made one after another, since many files written at once is what a desk's own guards slow or refuse.
         for copy in copies:
             copy_files(pristine, files, copy)
         with ThreadPoolExecutor(max_workers=count) as pool:
-            passed = {name for part in pool.map(partial(ask, target, source, pristine, limit), copies, shares) for name in part}
-    return names, passed
+            passed = {name for part in pool.map(partial(ask, target, source, pristine, limit), copies, lots) for name in part}
+    return [name for name, _ in named], passed, {scope for scope, index in owner.items() if index != share[0] - 1}
 
 
-def verdict(root: Path, name: str, target: Target, workers: int) -> list[str]:
-    """Everything wrong with one target: a ledger that is missing or cannot be read, a proof that fails unbroken, or what the ledger and the run disagree on."""
+def verdict(root: Path, name: str, target: Target, workers: int, share: tuple[int, int] = (1, 1)) -> list[str]:
+    """Everything wrong with one target, or with one share of it: a ledger that is missing or cannot be read, a proof that fails unbroken, or what the ledger and the run disagree on. A share judges the ledger's lines for the scopes it holds, and the first share those for a scope no share holds."""
     ledger = root / target.ledger
     if not ledger.is_file():
         return [f"{target.ledger}: missing; the target {name} has no ledger"]
     entries, problems = read_ledger(target.ledger, ledger.read_text(encoding="utf-8", errors="replace"))
     if problems:
         return problems
-    run = campaign(root, target, workers)
+    run = campaign(root, target, workers, share)
     if isinstance(run, str):
         return [run]
-    names, passed = run
-    print(f"{name}: {len(names)} breaks of {target.file}, {len(names) - len(passed)} caught and {len(passed)} passed")
-    return judge(target.ledger, names, passed, entries)
+    names, passed, elsewhere = run
+    part = "" if share[1] == 1 else f", share {share[0]} of {share[1]}"
+    print(f"{name}{part}: {len(names)} breaks of {target.file}, {len(names) - len(passed)} caught and {len(passed)} passed")
+    here = {entry_name.split(" | ", 1)[0] for entry_name in names}
+    return judge(target.ledger, names, passed, [entry for entry in entries if entry.scope in here or (share[0] == 1 and entry.scope not in elsewhere)])
+
+
+def runs_of(targets: dict[str, Target]) -> list[str]:
+    """The runs a workflow asks for, each a job of its own: a target by its name, or every share of a target whose run is cut, as the words this tool takes."""
+    return [name if target.shares == 1 else f"{name} --share={place}/{target.shares}" for name, target in targets.items() for place in range(1, target.shares + 1)]
 
 
 # A module that carries a break of every kind in its check code, with a proof, a helper only the proof reaches
@@ -1192,9 +1274,9 @@ def ledger_of(names: tuple[str, ...]) -> str:
     return "# A ledger of the selftest's own making.\n" + "".join(f"{name}\n    Accepted in the selftest's own tree.\n" for name in names)
 
 
-def planted_tree(root: Path, ledger: str | None, extra: str = "") -> None:
-    """Make the selftest's own tree in an empty folder: the checker and what it borrows, its ledger where one is given, a file git is told to ignore, two files tracked in a folder git is told to ignore, one of them then removed, a copy of this tool, and one more file where the tree is to be unfit; all in a repository of its own."""
-    files = {**PLANTED_FILES, **({} if ledger is None else {"scripts/breaks/family.txt": ledger}), **({extra: "unfit\n"} if extra else {})}
+def planted_tree(root: Path, ledger: str | None, extra: str = "", more: dict[str, str] | None = None) -> None:
+    """Make the selftest's own tree in an empty folder: the checker and what it borrows, its ledger where one is given, a file git is told to ignore, two files tracked in a folder git is told to ignore, one of them then removed, a copy of this tool, one more file where the tree is to be unfit, and whatever more a proof asks for; all in a repository of its own."""
+    files = {**PLANTED_FILES, **({} if ledger is None else {"scripts/breaks/family.txt": ledger}), **({extra: "unfit\n"} if extra else {}), **(more or {})}
     for rel, content in files.items():
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(content.encode())
@@ -1289,8 +1371,10 @@ def prove_campaign() -> int:
         after = held(root)
     if isinstance(run, str):
         return wrong(f"the planted tree could not be judged: {run}")
-    names, passed = run
+    names, passed, elsewhere = run
     failures = 0
+    if elsewhere:
+        failures += wrong(f"a whole run left the scopes {sorted(elsewhere)} to another share")
     if len(names) != PLANTED_COUNT or passed != set(PLANTED_PASSES):
         failures += wrong(f"of {len(names)} breaks in the planted tree, {sorted(passed - set(PLANTED_PASSES))} passed that the proof catches and {sorted(set(PLANTED_PASSES) - passed)} were caught that it lets pass")
     if before != after:
@@ -1316,15 +1400,125 @@ def prove_refusals() -> int:
     return failures
 
 
+# A target of the selftest's own whose text stands in two places, with a proof that runs the second and needs a command that ends clean.
+PLANTED_CARRY = "carried/audit_family.py"
+CARRIED = Target(
+    "scripts/audit_family.py",
+    ((("{python}", PLANTED_CARRY, "--selftest"), "The family audit's rules fire on every planted defect."), (("{python}", PLANTED_CARRY), FAMILY_RUN[1])),
+    "scripts/breaks/family.txt",
+    carries=(PLANTED_CARRY,),
+    needs=(("{python}", "-c", "pass"),),
+)
+
+
+def prove_carries() -> int:
+    """A break is made in every place that holds a target's text, so a proof that runs a carried copy catches what the file's own proof catches; and a tree is refused, with the reason, where a carried copy is missing or holds another text, and where a command the proof needs fails or is no command."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        planted_tree(Path(scratch), "", more={PLANTED_CARRY: PLANTED_CHECK})
+        run = campaign(Path(scratch), CARRIED, 1)
+    if isinstance(run, str) or len(run[0]) != PLANTED_COUNT or run[1] != set(PLANTED_PASSES):
+        failures += wrong(f"a proof that runs the carried copy was to pass {len(PLANTED_PASSES)} of {PLANTED_COUNT} breaks, and the run said {run if isinstance(run, str) else (len(run[0]), sorted(run[1]))!r}")
+    refusals: tuple[tuple[dict[str, str], Target, str], ...] = (
+        ({}, CARRIED, f"{PLANTED_CARRY}: does not hold the text of scripts/audit_family.py"),
+        ({PLANTED_CARRY: PLANTED_CHECK + "# A line of its own.\n"}, CARRIED, f"{PLANTED_CARRY}: does not hold the text of scripts/audit_family.py"),
+        ({}, Target(CARRIED.file, CARRIED.steps, CARRIED.ledger, needs=(("{python}", "-c", "raise SystemExit(1)"),)), "its proof needs `{python} -c raise SystemExit(1)` to end clean in this tree"),
+        ({}, Target(CARRIED.file, CARRIED.steps, CARRIED.ledger, needs=(("a-command-no-machine-holds",),)), "its proof needs `a-command-no-machine-holds` to end clean in this tree"),
+    )
+    for more, target, needle in refusals:
+        with tempfile.TemporaryDirectory() as scratch:
+            planted_tree(Path(scratch), "", more=more)
+            refused = campaign(Path(scratch), target, 1)
+        if not isinstance(refused, str) or needle not in refused:
+            failures += wrong(f"a tree that was to be refused with {needle!r} was answered {refused if isinstance(refused, str) else 'with a run'!r}")
+    return failures
+
+
+def planted_halves() -> list[list[str]]:
+    """The planted tree's breaks by name as two shares hold them."""
+    names = names_of(breaks_of(PLANTED_CHECK.encode()))
+    owner = dealt(names, 2)
+    return [[name for name in names if owner[name.split(" | ", 1)[0]] == place] for place in (0, 1)]
+
+
+def prove_shares() -> int:
+    """Scopes are dealt whole, the largest first and each to the lightest share, whatever order the names come in; two shares of the planted tree's run ask every break once between them, pass between them what the whole run passes, and each names the scopes the other holds; and the runs a workflow asks for are a target's name or each of its shares."""
+    failures = 0
+    names = ["a | k | 1", "a | k | 2", "a | k | 3", "b | k | 1", "b | k | 2", "c | k | 1", "c | k | 2", "d | k | 1"]
+    if dealt(names, 2) != {"a": 0, "b": 1, "c": 1, "d": 0} or dealt(names[::-1], 2) != dealt(names, 2) or dealt(names, 1) != dict.fromkeys("abcd", 0) or dealt(names, 3) != {"a": 0, "b": 1, "c": 2, "d": 1}:
+        failures += wrong(f"eight breaks of four scopes were dealt {dealt(names, 2)} to two shares, {dealt(names, 3)} to three and {dealt(names, 1)} to one")
+    halves = planted_halves()
+    with tempfile.TemporaryDirectory() as scratch:
+        planted_tree(Path(scratch), "")
+        runs = [campaign(Path(scratch), TARGETS["family"], 1, (place, 2)) for place in (1, 2)]
+    for place, (run, half) in enumerate(zip(runs, halves, strict=True)):
+        other = {name.split(" | ", 1)[0] for name in halves[1 - place]}
+        if isinstance(run, str) or run[0] != half or run[1] != set(half) & set(PLANTED_PASSES) or run[2] != other:
+            failures += wrong(f"share {place + 1} of 2 over the planted tree was to ask {len(half)} breaks, pass {sorted(set(half) & set(PLANTED_PASSES))} and leave {sorted(other)} to the other, and the run said {run if isinstance(run, str) else (len(run[0]), sorted(run[1]), sorted(run[2]))!r}")
+    if not all(halves) or sorted(halves[0] + halves[1]) != sorted(names_of(breaks_of(PLANTED_CHECK.encode()))):
+        failures += wrong("two shares of the planted tree do not hold every break once between them, or one holds none")
+    cut = {"one": Target("a.py", (), "a.txt"), "cut": Target("b.py", (), "b.txt", shares=3)}
+    if runs_of(cut) != ["one", "cut --share=1/3", "cut --share=2/3", "cut --share=3/3"]:
+        failures += wrong(f"a target and a target cut in three were to be four runs, and were named {runs_of(cut)}")
+    return failures
+
+
+# A step and a need that end clean only where they can read nothing.
+READS_NOTHING: tuple[str, ...] = ("{python}", "-c", "import sys; sys.exit(1 if sys.stdin.read() else 0)")
+
+
+def prove_no_input() -> int:
+    """With words waiting on this process's own input, a step that fails on anything it can read passes, and so does a need, since each is handed no input; the process's input is put back as it was."""
+    reader, writer = os.pipe()
+    os.write(writer, b"planted\n")
+    os.close(writer)
+    kept = os.dup(0)
+    os.dup2(reader, 0)
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            planted_tree(Path(scratch), "")
+            step = passes(Path(scratch), ((READS_NOTHING, ""),), 60.0)
+            need = unmet(Path(scratch), Target(TARGETS["family"].file, (), "", needs=(READS_NOTHING,)))
+    finally:
+        os.dup2(kept, 0)
+        os.close(kept)
+        os.close(reader)
+    failures = 0
+    if not step:
+        failures += wrong("a step read the input of the run that asked it")
+    if need:
+        failures += wrong(f"a need read the input of the run that asked it, and the tree was refused: {need}")
+    return failures
+
+
 def prove_red_exit() -> int:
-    """A copy of this tool in a tree of the proof's own making ends clean and counts its breaks where the ledger accepts every one that passes, and names what is wrong and ends with a failing status where the ledger lacks a line, is missing or cannot be read, where the tree is unfit, where a target has no ledger, and where a word is no target or option; asked to list, it prints the breaks and runs nothing, and asked for its targets, it names each."""
+    """A copy of this tool in a tree of the proof's own making ends clean and counts its breaks where the ledger accepts every one that passes, and names what is wrong and ends with a failing status where the ledger lacks a line, is missing or cannot be read, where the tree is unfit, where a target has no ledger, and where a word is no target or option; asked to list, it prints the breaks and runs nothing, and asked for its runs, it names each; asked for one share of two, it counts that share's breaks and judges the ledger's lines for that share's scopes alone, the first share judging a line whose scope no share holds."""
     whole, short = ledger_of(PLANTED_PASSES), ledger_of(PLANTED_PASSES[:-1])
+    halves = planted_halves()
+    said = [f"family, share {place + 1} of 2: {len(half)} breaks of scripts/audit_family.py, {len(half) - len(set(half) & set(PLANTED_PASSES))} caught and {len(set(half) & set(PLANTED_PASSES))} passed" for place, half in enumerate(halves)]
+    lacked = 1 + next(place for place, half in enumerate(halves) if PLANTED_PASSES[-1] in half)
+    caught = next(name for name in halves[1] if name not in PLANTED_PASSES)
+    stale, ghost = whole + ledger_of((caught,)).split("\n", 1)[1], whole + ledger_of(("ghost | constant | 1 becomes 2",)).split("\n", 1)[1]
     counted = f"family: {PLANTED_COUNT} breaks of scripts/audit_family.py, {PLANTED_COUNT - len(PLANTED_PASSES)} caught and {len(PLANTED_PASSES)} passed"
     runs: tuple[tuple[str | None, str, tuple[str, ...], int, tuple[str, ...]], ...] = (
         (whole, "", ("family", "--workers=2"), 0, (counted, "Every break the proofs let pass is a judged one.")),
         (short, "", ("family", "--workers=1"), 1, (f"{PLANTED_PASSES[-1]}\n    passes its proofs and stands on no line of scripts/breaks/family.txt", "1 problem(s). A break passes that nobody judged, or a ledger names what is no longer so.")),
         (whole, "", (), 1, (counted, *(f"{target.ledger}: missing; the target {name} has no ledger" for name, target in TARGETS.items() if name != "family"), f"{len(TARGETS) - 1} problem(s).")),
-        (whole, "", ("--targets",), 0, (json.dumps(list(TARGETS)),)),
+        (whole, "", ("--targets",), 0, (json.dumps(runs_of(TARGETS)),)),
+        (whole, "", ("family", "--share=1/2", "--workers=1"), 0, (said[0], "Every break the proofs let pass is a judged one.")),
+        (whole, "", ("family", "--share=2/2"), 0, (said[1], "Every break the proofs let pass is a judged one.")),
+        (short, "", ("family", f"--share={lacked}/2"), 1, (f"{PLANTED_PASSES[-1]}\n    passes its proofs and stands on no line of scripts/breaks/family.txt", "1 problem(s).")),
+        (short, "", ("family", f"--share={3 - lacked}/2"), 0, (said[2 - lacked], "Every break the proofs let pass is a judged one.")),
+        (stale, "", ("family", "--share=2/2"), 1, (f"{caught} is caught by the proofs now", "1 problem(s).")),
+        (stale, "", ("family", "--share=1/2"), 0, (said[0], "Every break the proofs let pass is a judged one.")),
+        (ghost, "", ("family", "--share=1/2"), 1, ("ghost | constant | 1 becomes 2 names no break of the file as it stands", "1 problem(s).")),
+        (ghost, "", ("family", "--share=2/2"), 0, (said[1], "Every break the proofs let pass is a judged one.")),
+        (whole, "", ("family", "--share=0/2"), 1, ("--share=0/2: not a target or an option of this tool",)),
+        (whole, "", ("family", "--share=3/2"), 1, ("--share=3/2: not a target or an option of this tool",)),
+        (whole, "", ("family", "--share=1/0"), 1, ("--share=1/0: not a target or an option of this tool",)),
+        (whole, "", ("family", "--share=x"), 1, ("--share=x: not a target or an option of this tool",)),
+        (whole, "", ("family", "--share"), 1, ("--share: not a target or an option of this tool",)),
+        (whole, "", ("family", "--workers"), 1, ("--workers: not a target or an option of this tool",)),
         (None, "", ("family",), 1, ("scripts/breaks/family.txt: missing; the target family has no ledger",)),
         ("words that name no break\n", "", ("family",), 1, ("scripts/breaks/family.txt:1: a line at the margin names a break",)),
         (whole, "work/left.txt", ("family",), 1, ("scripts/audit_family.py: its proof fails on the tree as it stands",)),
@@ -1346,8 +1540,8 @@ def prove_red_exit() -> int:
 
 
 def selftest() -> int:
-    """The lister names every kind of break and no proof's code, each agreement and disagreement of a ledger and a run is read rightly, a campaign over a tree of its own making catches and passes what it must and leaves the tree alone, an unfit tree is refused, and a run that finds something ends with a failing status."""
-    failures = prove_kinds() + prove_ledger() + prove_campaign() + prove_refusals() + prove_red_exit()
+    """The lister names every kind of break and no proof's code, each agreement and disagreement of a ledger and a run is read rightly, a campaign over a tree of its own making catches and passes what it must and leaves the tree alone, an unfit tree is refused, a text kept in two places is broken in both, a run is cut into shares that judge a ledger between them, a step reads nothing of the run's own input, and a run that finds something ends with a failing status."""
+    failures = prove_kinds() + prove_ledger() + prove_campaign() + prove_refusals() + prove_carries() + prove_shares() + prove_no_input() + prove_red_exit()
     if failures:
         print(f"{failures} proof(s) of the tool failed.")
         return 1
@@ -1362,27 +1556,44 @@ def speak_utf8() -> None:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
+# A share as the command names it, its place among its count, each a number from one up.
+SHARE = re.compile(r"([1-9]\d*)/([1-9]\d*)")
+
+
+def strangers(names: list[str], options: list[str]) -> list[str]:
+    """Each word of a command that is no target of this tool and no option of it, an option whose value it cannot take among them."""
+    strange = [name for name in names if name not in TARGETS]
+    for word in options:
+        key, _, value = word.partition("=")
+        found = SHARE.fullmatch(value)
+        known = word in ("--list", "--targets") or (key == "--workers" and value.isdigit() and int(value) >= 1) or (key == "--share" and found is not None and int(found.group(1)) <= int(found.group(2)))
+        if not known:
+            strange.append(word)
+    return strange
+
+
 def main() -> int:
-    """Break each target named, or every target, and hold what its proofs let pass to its ledger; or print the breaks; or prove the tool."""
+    """Break each target named, or every target, whole or one share of it, and hold what its proofs let pass to its ledger; or print the breaks, or the runs a workflow asks for; or prove the tool."""
     speak_utf8()
     words = sys.argv[1:]
     if "--selftest" in words:
         return selftest()
     names = [word for word in words if not word.startswith("--")] or list(TARGETS)
     options = [word for word in words if word.startswith("--")]
-    workers = [word.removeprefix("--workers=") for word in options if word.startswith("--workers=")]
-    strangers = [name for name in names if name not in TARGETS] + [word for word in options if word not in ("--list", "--targets") and not word.startswith("--workers=")] + [f"--workers={count}" for count in workers if not count.isdigit() or int(count) < 1]
-    if strangers:
-        print(f"{', '.join(strangers)}: not a target or an option of this tool; the targets are {', '.join(TARGETS)}, and the options --list, --targets, --workers=N and --selftest")
+    strange = strangers(names, options)
+    if strange:
+        print(f"{', '.join(strange)}: not a target or an option of this tool; the targets are {', '.join(TARGETS)}, and the options --list, --targets, --workers=N, --share=K/N and --selftest")
         return 1
     if "--targets" in options:
-        print(json.dumps(list(TARGETS)))
+        print(json.dumps(runs_of(TARGETS)))
         return 0
     if "--list" in options:
         for name in names:
             print("\n".join(names_of(breaks_of((ROOT / TARGETS[name].file).read_bytes()))))
         return 0
-    problems = [problem for name in names for problem in verdict(ROOT, name, TARGETS[name], int(workers[-1]) if workers else os.cpu_count() or 1)]
+    workers = [int(word.removeprefix("--workers=")) for word in options if word.startswith("--workers=")]
+    shares = [(int(place), int(count)) for place, _, count in (word.removeprefix("--share=").partition("/") for word in options if word.startswith("--share="))]
+    problems = [problem for name in names for problem in verdict(ROOT, name, TARGETS[name], workers[-1] if workers else os.cpu_count() or 1, shares[-1] if shares else (1, 1))]
     for problem in problems:
         print(problem)
     if problems:

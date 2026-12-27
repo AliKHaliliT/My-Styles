@@ -1,0 +1,449 @@
+# Breaks of Keel/scripts/audit_docs.py that its proofs let pass, each one judged and accepted for the reason under it.
+# The tool that reads this file is scripts/break_points.py, and its opening words say how a line is written.
+
+LIVING | element | `"docs/ARCHITECTURE.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/CONVENTIONS.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/INVARIANTS.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/LIVING.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/PROSE.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/RECORDS.md"` dropped from a list of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LINK | pattern | quantifier + after '*\\]\\(([^)\\s]' changed, the part may be absent
+    A link with no path resolves to the page's own folder, which is there.
+
+RECORD_NAME | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+DATED_RECORD_NAME | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+UPSTREAM_ENTRY | pattern | anchor $ dropped
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+DOTTED_MODULE | pattern | quantifier + after '][a-z0-9_]*)' changed, the part may be absent
+    A name with no dot is the root itself or no module of it.
+
+FLOOR_CLAIM | pattern | quantifier + after 'Python (\\d' changed, the part may be absent
+    Only a version written without one of its numbers reads differently, and no tool or document writes one so.
+
+FLOOR_CLAIM | pattern | quantifier + after 'hon (\\d+\\.\\d' changed, the part may be absent
+    Only a version written without one of its numbers reads differently, and no tool or document writes one so.
+
+LINK_TARGET | pattern | class member '\\s' dropped from '[^)\\s]'
+    Only a record that writes a target with a space in it, which is no link, beside a file of that name reads differently. Held by review.
+
+LINK_TARGET | pattern | quantifier + after '\\]\\(([^)\\s]' changed, the part may be absent
+    An empty target is replaced by itself, and it resolves to the record's own folder.
+
+NUMPY_SECTION | pattern | anchor ^ dropped
+    Only a line of prose that ends in a section's name, over a line of dashes, reads differently. Held by review.
+
+NUMPY_SECTION | pattern | quantifier * after ' \\t]*\\n[ \\t]' changed, the part must be present
+    A docstring's lines stand under their definition, so neither a header nor its underline opens at the first column.
+
+NUMPY_SECTION | pattern | quantifier * after '^[ \\t]' changed, the part must be present
+    A docstring's lines stand under their definition, so neither a header nor its underline opens at the first column.
+
+BARE_CITATION | pattern | lookaround "(?<!'s )" dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+BARE_CITATION | pattern | lookaround '(?<!inherited )' dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+BARE_CITATION | pattern | lookaround '(?<!own )' dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+OWNED_CITATION | pattern | alternative 'inherited ' dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+OWNED_CITATION | pattern | alternative 'own ' dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+OWNED_CITATION | pattern | alternative 'record' dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+OWNED_CITATION | pattern | anchor \b dropped
+    Only a line that also carries a longer number opening with the same four digits reads differently. Held by review.
+
+HOLDER | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+REFERENCE | pattern | class member '\\n' dropped from '[^`\\n]'
+    A paragraph's lines are joined with spaces before it is read, so it holds no line break.
+
+HISTORY_COMMANDS | element | *
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+memory_for | return | `return HISTORY_ANSWERS if command in HISTORY_COMMANDS else RUN_ANSWERS` gives back None
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+run_memory | branch | `RUN_ANSWERS is None` reads is not (opposite)
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+run_memory | branch | the condition `opened` negated
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+git | branch | the condition `args` negated
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+git | guard | the check `memory is not None and key in memory` never fires, so its return is lost
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+git | argument | `check=` dropped from `subprocess.run(["git", *args], cwd=ROOT, input=stdin, capture_outpu...`
+    Without the word the call does what the word says, and lets a failing status be read.
+
+git | argument | `text=` dropped from `subprocess.run(["git", *args], cwd=ROOT, input=stdin, capture_outpu...`
+    The call names an encoding, and with one it reads text whether this word is there or not.
+
+git | constant | True becomes False #2
+    This is the word that asks for text, and the encoding named beside it asks the same.
+
+git | side-effect | `memory[key] = answer` never happens
+    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
+
+declared_generated | guard | the check `not tracked` never fires, so its return is lost
+    With no tracked file, git is asked about none and answers with no field.
+
+declared_generated | constant | 2 becomes 3
+    The fields come in threes with one empty piece after the last, so either bound stops after the last whole entry.
+
+drawn_entries | constant | 1 becomes 2 #2
+    The part before the first separator is the same however many more the text is cut at.
+
+ignored | argument | `capture_output=` dropped from `subprocess.run(["git", "check-ignore", "-q", "--", asked(rel)], cwd...`
+    What git prints here is never read, only the status it ends with.
+
+ignored | argument | `check=` dropped from `subprocess.run(["git", "check-ignore", "-q", "--", asked(rel)], cwd...`
+    Without the word the call does what the word says, and lets a failing status be read.
+
+ignored | constant | True becomes False
+    What git prints here is never read, only the status it ends with.
+
+ignored | element | `"--"` dropped from a list of 5
+    Only a path that opens with a dash reads differently, and a token that opens with one is no path to this audit.
+
+ignored | element | `"-q"` dropped from a list of 5
+    Only what git prints changes, and it is not read.
+
+ignored | constant | 1 becomes 2
+    A path git does not ignore has no ignored folder above it, so asking each folder in turn ends with the same answer.
+
+ignored | element | `1` dropped from a tuple of 2
+    A path git does not ignore has no ignored folder above it, so asking each folder in turn ends with the same answer.
+
+looks_like_path | condition | `"/" not in token` ignored in `"/" not in token or " " in token`
+    A token with no slash passes for a path only where the root holds its name, and then it exists.
+
+looks_like_path | condition | `token.startswith(("http", "-", "@"))` ignored in `"://" in token or token.startswith(("http", "-", "@"))`
+    Such a token's first part is no name the root holds, so the test that follows leaves it as well. Held by review for a root that holds a name opening so.
+
+looks_like_path | element | `"-"` dropped from a tuple of 3
+    Such a token's first part is no name the root holds, so the test that follows leaves it as well. Held by review for a root that holds a name opening so.
+
+looks_like_path | element | `"@"` dropped from a tuple of 3
+    Such a token's first part is no name the root holds, so the test that follows leaves it as well. Held by review for a root that holds a name opening so.
+
+looks_like_path | element | `"http"` dropped from a tuple of 3
+    Such a token's first part is no name the root holds, so the test that follows leaves it as well. Held by review for a root that holds a name opening so.
+
+is_before | condition | `bool(other)` ignored in `bool(other) and commit != other and commit in git("rev-list", other).split()`
+    Every caller hands it a commit to compare with, so the test for none never decides.
+
+added_commits | condition | `current is not None` ignored in `line and current is not None`
+    The log opens with a commit's line, and an empty line names no file anyone asks for.
+
+added_commits | condition | `line` ignored in `line and current is not None`
+    The log opens with a commit's line, and an empty line names no file anyone asks for.
+
+check_record_names | guard | the check `not docs.is_dir()` never fires, so its return is lost
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+check_dispositions | condition | `not inherited.is_dir()` ignored in `not inherited.is_dir() or aligned_at_host() or not git("ls-tree", "-r", "--name-only", ...`
+    A folder that is not there is in no commit as far as the disk shows, and with no file in it nothing is left uncited.
+
+check_dispositions | guard | the check `not uncited` never fires, so its return is lost
+    With nothing on the list, the loop that follows has nothing to judge.
+
+record_body | argument | the first two arguments of `text.replace("\r\n", "\n")` swapped
+    A record is read as text, where every line break arrives as one character, so there is no pair to replace.
+
+record_body | constant | 1 becomes 2
+    Only a record whose second line is neither blank nor its Status reads differently. Held by review.
+
+check_template_copies | condition | `not decisions.is_dir()` ignored in `not inherited.is_dir() or not decisions.is_dir()`
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+check_template_copies | condition | `not inherited.is_dir()` ignored in `not inherited.is_dir() or not decisions.is_dir()`
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+check_template_copies | guard | the check `not inherited.is_dir() or not decisions.is_dir()` never fires, so its return is lost
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+check_em_dashes | guard | the check `not over` never fires, so its return is lost
+    With nothing on the list, the loop that follows has nothing to judge.
+
+check_record_links | guard | the check `not docs.is_dir()` never fires, so its return is lost
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+SPLICE | pattern | lower bound of {0,400} one higher
+    A clause of no characters has no words to count.
+
+unlanded_records | condition | `p` ignored in `p and is_record(p) and not p.startswith("docs/inherited/") and (ROOT / p).is_file()`
+    The empty name is no record.
+
+prose_blocks | guard | the filter `block` lets everything through
+    An empty block holds no line to read.
+
+splice_candidates | constant | 2 becomes 3 #2
+    Only a line that opens with its colon reads differently, and a colon follows the word before it on the same line.
+
+splice_candidates | branch | `start <= colon` reads < (boundary)
+    Only a line that opens with its colon reads differently, and a colon follows the word before it on the same line.
+
+WORKFLOW_COMMENT | pattern | anchor $ dropped
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+WORKFLOW_COMMENT | pattern | quantifier * after '(?:^|\\s)#.' changed, the part must be present
+    A number sign with nothing after it hides nothing.
+
+unnamed_folders | condition | `folders` ignored in `folders and top`
+    Only a tree with no project kept inside it, or one no repository holds, reads differently, and neither has a folder to ask about.
+
+unnamed_folders | condition | `top` ignored in `folders and top`
+    Only a tree with no project kept inside it, or one no repository holds, reads differently, and neither has a folder to ask about.
+
+spelling_batches | constant | 0 becomes 1
+    The first path opens a run, which sets the count anew.
+
+advise_spelling | argument | `check=` dropped from `subprocess.run([tool, "--builtin", CODESPELL_BUILTIN, *own_terms, *...`
+    Without the word the call does what the word says, and lets a failing status be read.
+
+advise_spelling | argument | `text=` dropped from `subprocess.run([tool, "--builtin", CODESPELL_BUILTIN, *own_terms, *...`
+    The call names an encoding, and with one it reads text whether this word is there or not.
+
+advise_spelling | constant | True becomes False #2
+    This is the word that asks for text, and the encoding named beside it asks the same.
+
+advise_spelling | guard | the filter `line.strip()` lets everything through
+    The speller prints no empty line.
+
+check_stale_branches | guard | the check `not local_main()` never fires, so its return is lost
+    Without a main, the count that follows has no answer, so no branch is named.
+
+check_stale_branches | condition | `not name` ignored in `not name or name == "main" or worktree`
+    Git prints no empty line among its branches.
+
+check_tree_diagrams | constant | 1 becomes 2 #3
+    The part before the first separator is the same however many more the text is cut at.
+
+check_tree_diagrams | condition | `entry` ignored in `entry and TREE_FILE.fullmatch(entry) and entry not in basenames`
+    An empty entry matches no file's name.
+
+check_links | constant | 0 becomes 1
+    Lines are counted by their breaks and a code span holds none, so a shorter padding moves no line.
+
+check_links | element | `"#"` dropped from a tuple of 4
+    A link with no path resolves to the page's own folder, which is there.
+
+check_links | constant | 1 becomes 2 #2
+    The part before the first separator is the same however many more the text is cut at.
+
+prose_paragraphs | constant | 0 becomes 1
+    The start is set anew at each paragraph's first line.
+
+prose_paragraphs | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+prose_paragraphs | pattern | quantifier + after '^\\s*\\d' changed, the part may be absent
+    Only a line that opens with a full stop reads differently. Held by review.
+
+record_title | constant | 1 becomes 2
+    The part before the first separator is the same however many more the text is cut at.
+
+check_record_citations | constant | 1 becomes 2 #2
+    The part before the first separator is the same however many more the text is cut at.
+
+standing_days | constant | 0 becomes 1
+    One day is as far from two horizons as none.
+
+check_state_text | pattern | anchor $ dropped
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+index_rows | constant | 1 becomes 2
+    Only an index that repeats its own heading inside itself reads differently. Held by review.
+
+index_rows | constant | 1 becomes 2 #3
+    The part before the first separator is the same however many more the text is cut at.
+
+check_top_level_docs | argument | the first two arguments of `f.stem.replace("-", "")` swapped
+    A hyphen is no letter, so the name reads as uppercase with its hyphens, without them or with more.
+
+check_record_numbers | guard | the check `not records.is_dir()` never fires, so its continue is lost
+    A folder that is not there holds no file, so what follows finds nothing to judge.
+
+check_below_top_level | constant | 1 becomes 2 #2
+    The last part is the same however many more the path is cut at.
+
+check_docs_zone | guard | the check `not docs.is_dir()` never fires, so its return is lost
+    Only a tree that has lost the folder git still tracks reads differently. Held by review.
+
+FROZEN_ROW | pattern | quantifier * after '[^)]+)\\) \\|.' changed, the part must be present
+    Only a row whose link has no words, or one with nothing between its bar and its words, reads differently, and the rows read here are the style's own guide's, which writes neither. Held by review.
+
+FROZEN_ROW | pattern | quantifier + after '^\\| \\[[^\\]]' changed, the part may be absent
+    Only a row whose link has no words, or one with nothing between its bar and its words, reads differently, and the rows read here are the style's own guide's, which writes neither. Held by review.
+
+alignment_base | condition | `born is None` ignored in `born is None or binding is None`
+    With no commit that brought the aligned one, the comparison that follows gives back that same nothing.
+
+postpones | argument | the first two arguments of `same_commit(found.group("pin"), pin)` swapped
+    The comparison reads the same from either side.
+
+check_alignment_freeze | condition | `not path` ignored in `not path or path in carried`
+    The empty name stands in every text, so the other half of the test passes it over.
+
+stale_postponements | argument | the first two arguments of `same_commit(found.group("pin"), pin)` swapped
+    The comparison reads the same from either side.
+
+check_upstream_entry | argument | the first two arguments of `same_commit(pinned.group(1), file_pin)` swapped
+    The comparison reads the same from either side.
+
+check_rooms | guard | the filter `seg` lets everything through
+    An empty piece names no folder and no file.
+
+USES_LINE | pattern | anchor $ dropped
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+USES_LINE | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+USES_LINE | pattern | quantifier * after '-?\\s*uses:\\s' changed, the part must be present
+    Only a uses key at the line's first column, one with nothing between it and its dash, or one with no space after its colon reads differently, and a workflow writes none of them.
+
+USES_LINE | pattern | quantifier * after '^\\s' changed, the part must be present
+    Only a uses key at the line's first column, one with nothing between it and its dash, or one with no space after its colon reads differently, and a workflow writes none of them.
+
+USES_LINE | pattern | quantifier * after '^\\s*-?\\s' changed, the part must be present
+    Only a uses key at the line's first column, one with nothing between it and its dash, or one with no space after its colon reads differently, and a workflow writes none of them.
+
+PINNED_USES | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+VERSION_COMMENT | pattern | anchor ^ dropped
+    The pattern is asked with match, which begins at the first character with the anchor or without it.
+
+VERSION_COMMENT | pattern | quantifier + after '^\\s' changed, the part may be absent
+    What follows the action's name begins with a space or is nothing, so the space is there whenever a comment is.
+
+graph_modules | condition | `base.is_dir()` ignored in `base.is_dir() and str(base) not in sys.path`
+    The folder stands on the import path either way, and nothing the audit's own folder holds is named like a root.
+
+graph_modules | condition | `str(base) not in sys.path` ignored in `base.is_dir() and str(base) not in sys.path`
+    The folder stands on the import path either way, and nothing the audit's own folder holds is named like a root.
+
+graph_modules | constant | 0 becomes 1
+    The folder stands on the import path either way, and nothing the audit's own folder holds is named like a root.
+
+graph_modules | argument | `include_external_packages=` dropped from `grimp.build_graph(*roots, include_external_packages=False)`
+    With the outside packages in the graph, more modules are seen and none on disk is seen less.
+
+graph_modules | constant | False becomes True
+    With the outside packages in the graph, more modules are seen and none on disk is seen less.
+
+root_home | element | `ROOT / "src"` dropped from a tuple of 2
+    The import path names the same folder, so the root is found there instead.
+
+root_home | element | `ROOT` dropped from a tuple of 2
+    The import path names the same folder, so the root is found there instead.
+
+root_home | guard | the check `base.joinpath(*parts).is_dir()` never fires, so its return is lost
+    The import path names the same folder, so the root is found there instead.
+
+root_home | condition | `not spec.submodule_search_locations` ignored in `spec is None or not spec.submodule_search_locations`
+    The graph library refuses a root that is no package before this line is reached.
+
+modules_on_disk | guard | the check `"__pycache__" in module.parts` never fires, so its continue is lost
+    The cache folder holds no source file, so reading it finds nothing.
+
+check_record_immutability | guard | the check `not (ROOT / "docs").is_dir()` never fires, so its return is lost
+    Only a tree that has lost the folder git still tracks reads differently. Held by review.
+
+record_diffs | argument | the first two arguments of `git("log", "-p", "--cc", "--format=%x01%H", "--unified=0", "-M", "-...` swapped
+    The swap hands git its own word for a pager ahead of the same question, and with no terminal to page to it answers the same.
+
+record_hunks | guard | the filter `h[1] or h[2]` lets everything through
+    A hunk with no changed line has two lists of one length and no pair to refuse.
+
+target_resolves | constant | 1 becomes 2
+    The part before the first separator is the same however many more the text is cut at.
+
+flag_illegal_edits | argument | `strict=` dropped from `zip(minus, plus, strict=True)`
+    The line before it already holds the two lists to one length.
+
+flag_illegal_edits | constant | True becomes False
+    The line before it already holds the two lists to one length.
+
+section_entries | constant | 1 becomes 2
+    The part before the first separator is the same however many more the text is cut at.
+
+section_entries | constant | 1 becomes 2 #2
+    The part before the first separator is the same however many more the text is cut at.
+
+section_entries | condition | `head` ignored in `head and head != "None."`
+    Only a line that opens with its colon gives an empty name. Held by review.
+
+check_rhythm | condition | `opening.lineno` ignored in `opening.end_lineno or opening.lineno`
+    The parser gives every node its last line, so the other half is never read.
+
+check_rhythm | branch | `start < 2` reads <= (boundary)
+    A docstring opens no earlier than a file's second line, and there the line above it is the header, which is not blank.
+
+check_rhythm | condition | `start < 2` ignored in `start < 2 or lines[start - 2].strip()`
+    A docstring opens no earlier than a file's second line, and there the line above it is the header, which is not blank.
+
+check_rhythm | constant | 2 becomes 3
+    A docstring opens no earlier than a file's second line, and there the line above it is the header, which is not blank.
+
+check_rhythm | branch | `end < len(lines)` reads <= (boundary)
+    A body longer than its docstring has a line after it.
+
+check_rhythm | condition | `end < len(lines)` ignored in `len(node.body) > 1 and end < len(lines) and lines[end].strip()`
+    A body longer than its docstring has a line after it.
+
+check_rhythm | constant | 1 becomes 2 #4
+    The underline is a docstring's last line only where the closing quotes share it, and that docstring is refused before its sections are read.
+
+check_docstrings | guard | the check `"__pycache__" in source.parts` never fires, so its continue is lost
+    The cache folder holds no source file, so reading it finds nothing.
+
+check_parameters | constant | 0 becomes 1
+    With no entry there is no line to hold to the indent.
+
+raised_names | element | `ast.Lambda` dropped from a tuple of 4
+    A lambda holds no raise.
+
+check_layout | condition | `directory.name == "__pycache__"` ignored in `directory.name == "__pycache__" or directory == root`
+    The cache folder holds no source file, so reading it finds nothing.
+
+check_purity | condition | `p.is_dir()` ignored in `p.is_dir() and p.name != "__pycache__" and any(p.rglob("*.py"))`
+    A file holds no module below it, so the last test of the line leaves it out.
+
+check_purity | condition | `p.name != "__pycache__"` ignored in `p.is_dir() and p.name != "__pycache__" and any(p.rglob("*.py"))`
+    The cache folder holds no source file, so reading it finds nothing.
+
+declared_python | pattern | quantifier + after '= "py(\\d)(\\d' changed, the part may be absent
+    Only a version written without one of its numbers reads differently, and no tool or document writes one so.
+
+main | condition | `"no package tree"` ignored in `", ".join(r.relative_to(ROOT).as_posix() for r in held) or "no package tree"`
+    A tree with no package root is named for it and never reaches the closing words.
