@@ -87,6 +87,10 @@ const UPSTREAM_ALIGNED = /^Aligned to .+ at (?:`?(?<pin>[0-9a-f]{7,40})`?|the ho
 // label of letters, as every top-level domain does, so a package written with its version, a name joined
 // to dotted numbers by an at sign, is not read as one.
 const UPSTREAM_ADDRESS = /[a-z][a-z0-9+.-]*:\/\/|\bwww\.|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9-])|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![\w./-])\/(?:home|Users|root|mnt|media|Volumes|private|run|srv|opt|var|tmp|etc)\//;
+// What wrote an entry is its writer's own affair, and a tool that signs for its user gives it away. A paragraph
+// that opens as a signature does is one, whatever mark, rule or picture stands before the words. The same words
+// inside a sentence, on a line a paragraph wraps onto or at the head of a list's item are the entry's own.
+const UPSTREAM_SIGNATURE = /\n[ \t]*\n(?![ \t]*[-*+] )[\W_]*((?:generated|created|written|drafted|made|sent|posted|authored|powered) (?:by|with|using|from|via)\b|(?:co-authored|signed-off|assisted)-by:)/i;
 const RAW_PALETTE =
   /\b(?:bg|text|border|ring|fill|stroke|from|via|to)-(?:red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|slate|gray|zinc|neutral|stone)-\d{2,3}\b/;
 const FENCE = /```[^\n]*\n([\s\S]*?)```/g;
@@ -708,6 +712,16 @@ function checkAlignment(pin) {
   checkAlignmentPostponed(pin);
 }
 
+// What an upstream entry gives away that a tool can decide, an address in its title or its text and a paragraph that opens by saying what wrote it.
+function entryLeaks(title, chunk) {
+  const leaks = [];
+  const hit = UPSTREAM_ADDRESS.exec(`${title}\n${chunk}`);
+  if (hit) leaks.push(`carries ${JSON.stringify(hit[0])}, an address, a URL, an email or an absolute path; an entry names none, because it is written to leave the repository`);
+  const signed = UPSTREAM_SIGNATURE.exec(chunk);
+  if (signed) leaks.push(`opens a paragraph with ${JSON.stringify(signed[1])}, which says what wrote it; an entry says nothing of that, because whoever helps the style owes it no account of how they work`);
+  return leaks;
+}
+
 // The upstream file's schema and horizon, where a project carries one.
 function checkUpstream() {
   const path = join(ROOT, "docs", "UPSTREAM.md");
@@ -750,10 +764,7 @@ function checkUpstream() {
     if (!UPSTREAM_WHY.some((why) => chunk.includes(why))) {
       problems.push(`${label}: neither Why it is believed better nor What was worked around`);
     }
-    const hit = UPSTREAM_ADDRESS.exec(`${entry[2]}\n${chunk}`);
-    if (hit) {
-      problems.push(`${label}: carries ${JSON.stringify(hit[0])}, an address, a URL, an email or an absolute path; an entry names none, because it is written to leave the repository`);
-    }
+    for (const leak of entryLeaks(entry[2], chunk)) problems.push(`${label}: ${leak}`);
     const age = daysSince(new Date(`${entry[1]}T00:00:00`));
     if (age > HORIZON_DAYS) {
       problems.push(

@@ -36,7 +36,7 @@ What must stay true about this product, one row per claim, each bound to the hol
 | A Supported claim resting on a work whose entry says retracted is named on every run, floor or none. | `scripts/audit_inquiry.py` "retracted since it was entered" | advised |
 | A pass answers for retraction on its Checks line. | `scripts/audit_inquiry.py` "check_review_retraction" | impossible |
 | A preprint unchecked for a published version for a season is named on every run. | `scripts/audit_inquiry.py` "advise_unchecked_preprints" | advised |
-| An upstream entry carries no address, URL, email or absolute path. | `scripts/audit_inquiry.py` "check_upstream_entry" | impossible |
+| An upstream entry carries no address, URL, email or absolute path, and no paragraph of one opens by saying what wrote it. | `scripts/audit_inquiry.py` "check_upstream_entry" | impossible |
 | An aligned project keeps a record that names its commit, the files its style carries verbatim as the alignment left them, and its alignment within the horizon or postponed in writing by an entry that names the aligned commit. | `scripts/audit_inquiry.py` "check_alignment" | impossible |
 | A project whose last commit carries its style's records carries its upstream file. | `scripts/audit_inquiry.py` "check_upstream_kept" | impossible |
 | An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut_edition.py` "prove_silent" | listed cases |

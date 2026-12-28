@@ -13,7 +13,7 @@ What must stay true about this product, one row per claim, each bound to the hol
 | Half even lands every tie on an even cent. | `tests/src/coinwise/domain/rounding/test_strategies.py` "test_property_half_even_lands_every_tie_on_an_even_cent" | generated cases |
 | On the experiment's grid, half up drifts half a cent per tie while half even cancels. | `tests/src/coinwise/facade/experiment/test_drift.py` "test_half_up_drifts_half_a_cent_per_tie_while_half_even_cancels" | listed cases |
 | No suite replaces a collaborator by patching a module's internals. | `scripts/audit_docs.py` "module mocking is banned" | impossible |
-| An upstream entry carries no address, URL, email or absolute path. | `scripts/audit_docs.py` "check_upstream_entry" | impossible |
+| An upstream entry carries no address, URL, email or absolute path, and no paragraph of one opens by saying what wrote it. | `scripts/audit_docs.py` "check_upstream_entry" | impossible |
 | An aligned project keeps a record that names its commit, the files its style carries verbatim as the alignment left them, and its alignment within the horizon or postponed in writing by an entry that names the aligned commit. | `scripts/audit_docs.py` "check_alignment" | impossible |
 | A project whose last commit carries its style's records carries its upstream file. | `scripts/audit_docs.py` "check_upstream_kept" | impossible |
 | An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut_edition.py` "prove_silent" | listed cases |

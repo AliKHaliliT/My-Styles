@@ -102,4 +102,4 @@ A write-up that went to its reader leaves one dated record in a `writeups/` fold
 
 ## The prose
 
-[PROSE.md](PROSE.md) governs a write-up in its last pass and changes no meaning. Where rules meet, the evidence comes first, then what the target requires, then the type, then the prose law. A write-up says how an assistant was used wherever its target asks, in the target's own terms, since the rule that no commit message names one is about commit messages.
+[PROSE.md](PROSE.md) governs a write-up in its last pass and changes no meaning. Where rules meet, the evidence comes first, then what the target requires, then the type, then the prose law. A write-up says how an assistant was used wherever its target asks, in the target's own terms, since the rule that no commit message or post names one is for where nobody asked.

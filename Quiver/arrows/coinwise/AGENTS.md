@@ -15,7 +15,7 @@ This is the single index of the project's technical documentation. A document th
 | [docs/LANDING.md](docs/LANDING.md) | The hard rules of landing, how a change travels from its branch to main. Frozen; do not edit. Read whole before any work. |
 | [docs/GATE.md](docs/GATE.md) | The delivery gate, the closed list a change is weighed against before it is delivered. Frozen; do not edit. Read before delivering any change. |
 | [docs/ADOPTION.md](docs/ADOPTION.md) | Adopting this style, how an existing repository comes under the law and how a child re-aligns. Frozen; do not edit. Read when adopting or re-aligning. |
-| [docs/REPORTING.md](docs/REPORTING.md) | The upstream report, what a project sends its template, in what shape, and how an entry is resolved. Frozen; do not edit. Read before writing an upstream entry. |
+| [docs/REPORTING.md](docs/REPORTING.md) | The upstream report, what a project sends its template, in what shape, what it leaves unsaid, and how an entry is resolved. Frozen; do not edit. Read before writing or sending an upstream entry. |
 | [docs/EDITIONS.md](docs/EDITIONS.md) | Editions, the tiers a project is published at and the two versions of a tier, with the style named or not. Frozen; do not edit. Read before any part of the project is made public. |
 | [docs/WRITEUPS.md](docs/WRITEUPS.md) | Writing the work up for a reader outside it, the types a report is asked for by, what each holds, the target it is written to and who judges it. Frozen; do not edit. Read whole before writing a progress report, a decision brief, a technical report or a proposal. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The annotated map of the whole template. Read before any structural change. |
