@@ -5,7 +5,8 @@ import pytest
 
 # The share option lives in the test setup, so each case asks a run of a scratch project what it
 # would collect. The project carries a copy of that setup and of the configuration beside seven
-# suites in five folders, under both roots the configuration names.
+# suites in five folders, under both roots the configuration names. It holds none of this
+# project's code, which the setup may import, so a setup at its root says where that code stands.
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
@@ -27,6 +28,7 @@ def project(pytester: pytest.Pytester) -> pytest.Pytester:
         suite.parent.mkdir(parents=True, exist_ok=True)
         suite.write_text("".join(f"def test_case_{n}() -> None:\n    assert True\n\n\n" for n in range(cases)), encoding="utf-8")
     shutil.copy(ROOT / "tests" / "conftest.py", pytester.path / "tests" / "conftest.py")
+    (pytester.path / "conftest.py").write_text(f"import sys\n\nsys.path.insert(0, {str(ROOT)!r})\n", encoding="utf-8")
     return pytester
 
 
@@ -43,6 +45,15 @@ def test_a_run_that_asks_for_no_share_collects_every_case(project: pytest.Pytest
 
     assert len(whole) == 14
     assert suites_of(whole) == set(SUITES)
+
+
+def test_a_setup_that_imports_this_project_s_code_finds_it(project: pytest.Pytester) -> None:
+    setup = project.path / "tests" / "conftest.py"
+    setup.write_text(setup.read_text(encoding="utf-8") + "\n\nfrom db.session import async_session\n", encoding="utf-8")
+
+    whole = cases_of(project.runpytest_subprocess("--collect-only", "-q"))
+
+    assert len(whole) == 14
 
 
 def test_the_shares_of_a_run_hold_every_case_once_and_each_suite_whole(project: pytest.Pytester) -> None:
@@ -75,6 +86,7 @@ def test_a_share_that_is_no_index_within_a_count_is_refused(project: pytest.Pyte
     refused = project.runpytest_subprocess("--collect-only", "-q", "--share", asked)
 
     assert refused.ret == pytest.ExitCode.USAGE_ERROR
+    refused.stderr.fnmatch_lines([f"*--share {asked}: a share is written INDEX/COUNT*"])
 
 
 def test_a_share_that_holds_no_suite_fails_the_run(project: pytest.Pytester) -> None:
