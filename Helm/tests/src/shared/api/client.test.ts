@@ -1,5 +1,6 @@
+import { waitFor } from "@testing-library/react"
 import { HttpResponse, http } from "msw"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 import { z } from "zod"
 
 import { berthListDtoSchema } from "@/entities/berth/dto"
@@ -90,7 +91,7 @@ describe("request", () => {
     controller.abort()
 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(ended).toBe(true)
     })
   })

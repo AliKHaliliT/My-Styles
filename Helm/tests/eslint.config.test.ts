@@ -2,7 +2,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import { ESLint } from "eslint"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 
 // The layer rule lives in the lint configuration, so each case hands the linter one import under
 // a path of the case's own and reads what the configuration makes of it. The text is linted as
@@ -10,9 +10,6 @@ import { describe, expect, it, vi } from "vitest"
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const linter = new ESLint({ cwd: ROOT })
-
-// The linter loads the whole configuration on its first call, which outlasts the default wait.
-vi.setConfig({ testTimeout: 30_000 })
 
 async function refusals(file: string, specifier: string): Promise<string[]> {
   const text = `import { thing } from "${specifier}"\n\nexport const used = thing\n`

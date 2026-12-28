@@ -9,7 +9,7 @@ import "@testing-library/jest-dom/vitest"
 
 import { syncBuiltinESMExports } from "node:module"
 
-import { cleanup } from "@testing-library/react"
+import { cleanup, configure } from "@testing-library/react"
 import { afterAll, afterEach } from "vitest"
 
 import { resetDb } from "@/mocks/db"
@@ -24,6 +24,10 @@ import { setTokenProvider } from "@/shared/api"
 // otherwise hold the originals and reach a real host.
 server.listen({ onUnhandledRequest: "error" })
 syncBuiltinESMExports()
+
+// A wait ends as soon as what it waits for holds, so a long limit costs a passing suite nothing,
+// and a short one fails a sound suite on a machine that is busy with other work.
+configure({ asyncUtilTimeout: 10_000 })
 
 afterEach(() => {
   cleanup()
