@@ -45,7 +45,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 ## Commands
 
 - Audit the inquiry: `python scripts/audit_inquiry.py` (the living documents, the questions against the ledger, the claim ledger, the review passes, the citations, and the pins against the tree, the calendar, and git history)
-- Prove the audit itself: `python scripts/audit_inquiry.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
+- Prove the audit itself: `python scripts/audit_inquiry.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical; `--first` stops at the first proof that fails)
 - Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
 - Work on an arrow: use that arrow's own commands, stated in its README; for the demo arrow, `cd arrows/coinwise` then `pip install -e .` with `pip install --group dev`, and its gate commands are `pytest`, `ruff check . && lint-imports`, `mypy src tests`, and `python scripts/audit_docs.py`

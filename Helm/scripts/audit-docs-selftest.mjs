@@ -1067,10 +1067,12 @@ function proveUnrunProofs() {
   if (named.join() !== "proveLeftOut") wrong(`of four planted proofs, one on the list, one called, one defined inside another and one left out, ${JSON.stringify(named)} were named as never run`);
 }
 
-/** Run each proof, and name each one git kept from planting with git's refusal, counted apart and never as a broken rule. */
-function runProofs(proofs) {
+/** Run each proof, and name each one git kept from planting with git's refusal, counted apart and never as a broken rule; asked for the first alone, no proof runs after one that failed or was kept from running. */
+function runProofs(proofs, first = false) {
   let unproven = 0;
+  const before = failures;
   for (const proof of proofs) {
+    if (first && (failures > before || unproven > 0)) break;
     try {
       proof();
     } catch (error) {
@@ -1116,7 +1118,7 @@ const CLOSINGS = [
   ],
 ];
 
-/** A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, and the last lines say every rule fires only when nothing is broken, unproven or still planted. */
+/** A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, no proof runs after the first that fails or is refused where the first alone is asked for, and the last lines say every rule fires only when nothing is broken, unproven or still planted. */
 function proveProofCount() {
   let unproven = 0;
   const refusedProof = () => {
@@ -1128,6 +1130,19 @@ function proveProofCount() {
   if (unproven !== 1 || broken !== 1) wrong(`a refused proof beside one broken rule was counted as ${unproven} unproven and ${broken} broken`);
   const wanted = ["NOT PROVEN: refusedProof could not plant what it judges, git add -N -- planted.md exited 128: planted words", "WRONG: planted"];
   if (lines.join("\n") !== wanted.join("\n")) wrong(`a refused proof was reported as ${JSON.stringify(lines)}`);
+  const ran = [];
+  const counted = (name, broken) => () => {
+    ran.push(name);
+    if (broken) wrong("planted");
+  };
+  const stopped = [[counted("sound", false), counted("broken", true), counted("after", false)], [refusedProof, counted("after a refusal", false)]].map((proofs) => {
+    let refusals = 0;
+    const kept = captured(() => {
+      refusals = runProofs(proofs, true);
+    });
+    return [kept.broken, refusals];
+  });
+  if (JSON.stringify([stopped, ran]) !== JSON.stringify([[[1, 0], [0, 1]], ["sound", "broken"]])) wrong(`asked for the first proof that fails alone, the proofs that ran were ${JSON.stringify(ran)} and they counted ${JSON.stringify(stopped)}`);
   for (const [[rules, proofs, planted], last] of CLOSINGS) {
     if (closing(rules, proofs, planted).join("\n") !== last.join("\n")) wrong(`${rules} broken, ${proofs} unproven and ${planted.length} still planted closed as ${JSON.stringify(closing(rules, proofs, planted))}`);
   }
@@ -2692,7 +2707,8 @@ if (baseline.length > 0) {
   for (const p of baseline.slice(0, 5)) console.log(`  ${p}`);
   process.exit(1);
 }
-const unproven = runProofs([proveRefusalWords, proveKeptRefusal, provePlantRoundTrip, proveProofCount, proveUnrunProofs, proveTreePlants, proveWorkflowNames, proveQueueAge, proveAlignment, proveSpellingRuns, proveLandedChoice, proveAnchors, proveRefusedBranch, proveNoRemoteReport, proveRefusedIndex, proveRedExit, proveDocumentPoints, provePlantedProject, proveRecordHistory, proveStateSchema, proveUpstreamSchema, proveLedgerTable, proveSplicePoints, proveUnlandedAdvice, proveBranchEdges, proveCleanProject, proveDeclaredFloor, proveLinkedPath]);
+// The proofs that cost least stand first, so a run asked for the first that fails finds it soon.
+const unproven = runProofs([proveRefusalWords, proveKeptRefusal, proveProofCount, proveUnrunProofs, proveLandedChoice, proveRefusedBranch, proveNoRemoteReport, proveRefusedIndex, provePlantRoundTrip, proveSpellingRuns, proveAnchors, proveDocumentPoints, proveSplicePoints, proveBranchEdges, proveLinkedPath, proveWorkflowNames, proveUnlandedAdvice, proveQueueAge, proveRedExit, provePlantedProject, proveCleanProject, proveTreePlants, proveDeclaredFloor, proveLedgerTable, proveRecordHistory, proveStateSchema, proveUpstreamSchema, proveAlignment], process.argv.includes("--first"));
 // A proof this file defines and nothing runs proves nothing and says nothing, so each one is named here and
 // counted with the rules that did not fire.
 for (const name of unrunProofs(readFileSync(fileURLToPath(import.meta.url), "utf-8"))) wrong(`${name} is defined and nothing runs it; a proof stands on the selftest's list or is called by a proof that stands on it`);

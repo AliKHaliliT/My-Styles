@@ -37,7 +37,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Lint: `npm run lint` (ESLint holds the layer rule and the function-shape limits; never auto-fix `jsdoc/require-jsdoc`; its generated stubs come out mangled, so doc comments are written by hand)
 - Type-check: `npm run typecheck` (it runs `tsc -b`, because the root tsconfig is solution-style and a plain `tsc --noEmit` would check nothing)
 - Docs: `npm run docs` (the living documents against the tree and the calendar)
-- Prove the audit itself: `npm run docs:selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
+- Prove the audit itself: `npm run docs:selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical; `npm run docs:selftest -- --first` stops at the first proof that fails)
 - Cut an edition: `npm run edition -- hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `npm run edition:selftest` (every tier and version cut from a project of the tool's own making)
 - Build: `npm run build`

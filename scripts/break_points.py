@@ -861,13 +861,14 @@ TARGETS: dict[str, Target] = {
     # break is made in every copy and the proof is the original's own, its selftest and its run, with the family
     # audit's run after them. That selftest plants what it can and names what it skips, so the proof needs the
     # speller on the path and a local main, without which two of its proofs skip, and its run is cut into shares.
+    # One proof that fails is all a break is asked for, so the selftest is asked to stop at the first.
     "docs": Target(
         "Keel/scripts/audit_docs.py",
-        ((("{python}", "Keel/scripts/audit_docs.py", "--selftest"), "every rule fires"), (("{python}", "Keel/scripts/audit_docs.py"), "The tree agrees with its own conventions"), FAMILY_RUN),
+        ((("{python}", "Keel/scripts/audit_docs.py", "--selftest", "--first"), "every rule fires"), (("{python}", "Keel/scripts/audit_docs.py"), "The tree agrees with its own conventions"), FAMILY_RUN),
         "scripts/breaks/docs.txt",
         carries=("ArchtypeCore/scripts/audit_docs.py", "Quiver/arrows/coinwise/scripts/audit_docs.py", "Loft/scripts/audit_docs.py"),
         needs=(("codespell", "--version"), ("git", "rev-parse", "--verify", "--quiet", "refs/heads/main")),
-        shares=20,
+        shares=12,
     ),
 }
 

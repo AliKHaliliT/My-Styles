@@ -38,7 +38,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Lint: `ruff check . && lint-imports` (ruff checks style, docstring presence, and the function-shape limits; import-linter checks the Dependency Rule)
 - Type-check: `mypy app main.py db scripts tests`
 - Docs: `python scripts/audit_docs.py` (the living documents against the tree and the calendar)
-- Prove the audit itself: `python scripts/audit_docs.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
+- Prove the audit itself: `python scripts/audit_docs.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical; `--first` stops at the first proof that fails)
 - Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
 - Migrate: `alembic upgrade head`

@@ -4775,7 +4775,7 @@ CLOSINGS: tuple[tuple[tuple[int, int, list[str]], list[str]], ...] = (
 
 
 def prove_proof_count() -> int:
-    """A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, and the last lines say every rule fires only when nothing is broken, unproven or still planted."""
+    """A proof git kept from planting is named once with git's refusal and counted apart from the rules that did not fire, no proof runs after the first that fails or is refused where the first alone is asked for, and the last lines say every rule fires only when nothing is broken, unproven or still planted."""
 
     def refused_proof() -> int:
         raise NotPlanted("git add -N -- planted.md exited 128: planted words")
@@ -4789,6 +4789,19 @@ def prove_proof_count() -> int:
         failures += wrong(f"a refused proof beside two broken rules was counted as {counts}")
     if printed != "NOT PROVEN: refused_proof could not plant what it judges, git add -N -- planted.md exited 128: planted words\n":
         failures += wrong(f"a refused proof was reported as {printed!r}")
+    ran: list[str] = []
+
+    def counted(name: str, count: int) -> Callable[[], int]:
+        def proof() -> int:
+            ran.append(name)
+            return count
+
+        return proof
+
+    with redirect_stdout(io.StringIO()):
+        stopped = (run_proofs((counted("sound", 0), counted("broken", 2), counted("after", 1)), first=True), run_proofs((refused_proof, counted("after a refusal", 1)), first=True))
+    if stopped != ((2, 0), (0, 1)) or ran != ["sound", "broken"]:
+        failures += wrong(f"asked for the first proof that fails alone, the proofs that ran were {ran} and they counted {stopped}")
     for (broken, unproven, planted), wanted in CLOSINGS:
         if closing(broken, unproven, planted) != wanted:
             failures += wrong(f"{broken} broken, {unproven} unproven and {len(planted)} still planted closed as {closing(broken, unproven, planted)}")
@@ -5031,10 +5044,12 @@ def prove_unrun_proofs() -> int:
 ALL_FIRE = "every rule fires"
 
 
-def run_proofs(proofs: tuple[Callable[[], int], ...]) -> tuple[int, int]:
-    """The rules that did not fire and the proofs git kept from running, each of those named with git's refusal and never counted as a broken rule."""
+def run_proofs(proofs: tuple[Callable[[], int], ...], first: bool = False) -> tuple[int, int]:
+    """The rules that did not fire and the proofs git kept from running, each of those named with git's refusal and never counted as a broken rule; asked for the first alone, no proof runs after one that failed or was kept from running."""
     failures = unproven = 0
     for proof in proofs:
+        if first and (failures or unproven):
+            break
         try:
             failures += proof()
         except NotPlanted as refused:
@@ -5080,35 +5095,21 @@ def selftest() -> int:
         for p in baseline[:5]:
             print(f"  {p}")
         return 1
+    # The proofs that cost least stand first, so a run asked for the first that fails finds it soon.
     proofs = (
         prove_refusal_words,
         prove_kept_refusal,
-        prove_plant_round_trip,
         prove_proof_count,
         prove_named_checks,
         prove_unrun_proofs,
-        prove_file_plants,
         prove_pin_edges,
         prove_append_plants,
         prove_invariant_plants,
-        prove_tracked_plants,
-        prove_tracked_edges,
         prove_room_edges,
         prove_record_dashes,
-        prove_workflow_names,
         prove_twin_numbers,
         prove_state_plants,
         prove_state_points,
-        prove_queue_age,
-        prove_alignment,
-        prove_record_history,
-        prove_plain_locale,
-        prove_folder_named_as_file,
-        prove_red_exit,
-        prove_planted_project,
-        prove_clean_project,
-        prove_rooted_graph,
-        prove_branch_edges,
         prove_upstream_plants,
         prove_docstring_plants,
         prove_docstring_points,
@@ -5119,15 +5120,11 @@ def selftest() -> int:
         prove_citation_plant,
         prove_document_points,
         prove_dense_plant,
-        prove_vocabulary_plant,
         prove_splice_advice,
         prove_splice_points,
         prove_form_points,
-        prove_unlanded_advice,
-        prove_spelling_reach,
         prove_refused_index,
         prove_landed_choice,
-        prove_immutability,
         prove_bullet_edit,
         prove_link_repair,
         prove_returned_ignore,
@@ -5144,8 +5141,27 @@ def selftest() -> int:
         prove_refused_branch,
         prove_no_remote_report,
         prove_unrun_report,
+        prove_plant_round_trip,
+        prove_file_plants,
+        prove_tracked_plants,
+        prove_tracked_edges,
+        prove_workflow_names,
+        prove_folder_named_as_file,
+        prove_red_exit,
+        prove_vocabulary_plant,
+        prove_immutability,
+        prove_plain_locale,
+        prove_planted_project,
+        prove_rooted_graph,
+        prove_branch_edges,
+        prove_unlanded_advice,
+        prove_record_history,
+        prove_clean_project,
+        prove_spelling_reach,
+        prove_queue_age,
+        prove_alignment,
     )
-    failures, unproven = run_proofs(proofs)
+    failures, unproven = run_proofs(proofs, "--first" in sys.argv)
     # A proof this file defines and nothing runs proves nothing and says nothing, so each one is named here and
     # counted with the rules that did not fire.
     failures += sum(wrong(f"{name} is defined and nothing runs it; a proof stands on the selftest's list or is called by a proof that stands on it") for name in unrun_proofs(Path(__file__).read_text(encoding="utf-8", errors="replace")))
