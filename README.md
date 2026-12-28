@@ -36,7 +36,7 @@ The root workflow runs on every push. Each style's gate runs in its own job, its
 
 ## Feedback
 
-Anyone holding a project built from a template holds the family's feedback, and whoever wants to give it files each entry as an issue here, from the [upstream entry template](.github/ISSUE_TEMPLATE/upstream-entry.md). An entry is dated, pinned to the template commit it was written against, and names nothing that identifies the project. Nobody has to say who they are, what they are building or which assistant, model or tool they use, and an issue shows the name of the account that files it. No reply is owed; every entry is tested against the template's tree, and the ruling is a public record in the treasury that the project resolves against at its next re-alignment.
+Anyone holding a project built from a template holds the family's feedback, and whoever wants to give it files each entry as an issue here, from the [upstream entry template](.github/ISSUE_TEMPLATE/upstream-entry.md). An entry is dated, pinned to the template commit it was written against, and names nothing that identifies the project. Nobody has to say who they are, what they are building or which assistant, model or tool they use, and an issue shows the name of the account that files it, and of the app where it is filed through one, so it is best filed by hand. No reply is owed; every entry is tested against the template's tree, and the ruling is a public record in the treasury that the project resolves against at its next re-alignment.
 
 ## The treasury
 

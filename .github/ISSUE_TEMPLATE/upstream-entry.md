@@ -9,7 +9,9 @@ title: "YYYY-MM-DD A title in plain words"
      was filed. Set the issue's title to the same words.
 
      You owe the family no account of yourself. Do not say who you are, what you are building, or which
-     assistant, model or tool you use. This page is public, and it shows the account you file it from. -->
+     assistant, model or tool you use. This page is public, and it shows the account you file it from. File
+     it here by hand and not through an assistant's app, because the page would name the app beside your
+     account, and no edit takes that off. -->
 
 ### YYYY-MM-DD A title in plain words
 
@@ -26,8 +28,8 @@ Pin: <the template commit the entry was written against>
 
 **Records checked.** <The template's decision records read before writing this, and what they said.>
 
-<!-- Before filing. The project's owner files this entry; an agent proposes it and never files it. The entry
-     names nothing that identifies the project: no project name, no person, no host, no path or address, no
+<!-- Before filing. The project's owner files this entry or tells an agent to, and an agent never files one on
+     its own. The entry names nothing that identifies the project: no project name, no person, no host, no path or address, no
      URL, no email, and no fact about its domain beyond what the entry needs. It quotes the template's bytes
      and never the project's own code, data or prose, and it attaches nothing, no log, screenshot or file. It
      does not say what wrote it, so read the issue back once it is filed and take off any line a tool added by
