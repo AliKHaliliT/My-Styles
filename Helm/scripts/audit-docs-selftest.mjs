@@ -427,6 +427,10 @@ function alignmentCommits() {
     stateless: Object.fromEntries(Object.entries(moved).filter(([name]) => name !== "STATE.md")),
     ...postponedProjects(),
   };
+  // One project's guide marks three more rows frozen, each at an edge of a row's shape: one with its words straight after
+  // the bar, which is frozen, one that opens past the margin and one whose link has no words, which are no rows of the form.
+  const edged = `${ALIGNED_GUIDE}| [docs/TIGHT.md](docs/TIGHT.md) |Frozen; do not edit. |\n  | [docs/INDENTED.md](docs/INDENTED.md) | Indented. Frozen; do not edit. |\n| [](docs/WORDLESS.md) | Wordless. Frozen; do not edit. |\n`;
+  const edges = Object.fromEntries(["TIGHT", "INDENTED", "WORDLESS"].map((name) => [`docs/${name}.md`, `# ${name}\n\nA planted line.\n`]));
   // A guide that quotes a frozen row inside a line marks nothing by it, and one whose row names no path marks nothing by that row.
   const quoting = `${ALIGNED_GUIDE}\nThe row | [docs/NOTES.md](docs/NOTES.md) | Notes. Frozen; do not edit. | is quoted in this line.\n`;
   const pathless = `${ALIGNED_GUIDE}| [nothing]() | A row with no path. Frozen; do not edit. |\n`;
@@ -439,6 +443,7 @@ function alignmentCommits() {
     noted: alignedProject(),
     quoted: { ...alignedProject(), "AGENTS.md": quoting },
     pathless: { ...alignedProject(), "AGENTS.md": pathless },
+    edged: { ...alignedProject(), ...edges, "AGENTS.md": edged },
   };
   const entry = `### ${daysAgo(0)} A planted repair\n\nKind: defect\nPin: ${ALIGNED_AT}\n\nThe repair stands in \`docs/RULES.md\` until the template lands it.\n`;
   const third = {
@@ -460,6 +465,7 @@ function alignmentCommits() {
     },
     quoted: { "docs/NOTES.md": "# Notes\n\nA planted note, changed.\n" },
     pathless: { "scripts/cut-edition.mjs": "// The planted edition tool, changed.\n" },
+    edged: Object.fromEntries(Object.entries(edges).map(([name, text]) => [name, `${text}A planted line more.\n`])),
   };
   return [
     [HORIZON_DAYS + 1, first],
@@ -514,10 +520,11 @@ function heldToItsCommit(project, lines, commit) {
  * commit no record names is named, one a record names without its first character among them, each file the style
  * carries verbatim that changed since the alignment is named with the commit the alignment is held from and no other
  * file is, the selftest among them and a document a row quoted inside a line marks not, but for one an open entry
- * carries, where a word above the open entries carries none, a row that names no path stops nothing, an arrow at its
- * host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named
- * where one that carries neither is not. The ages are planted at their edge, so the proof starts over where the day
- * turned while it ran.
+ * carries, where a word above the open entries carries none, a row whose words follow its bar with nothing between
+ * them is one the freeze reads and one that opens past the margin or whose link has no words is not, a row that names
+ * no path stops nothing, an arrow at its host's commit is left alone, and a project whose commit carries its style's
+ * records and no upstream file is named where one that carries neither is not. The ages are planted at their edge, so
+ * the proof starts over where the day turned while it ran.
  */
 function proveAlignment() {
   const day = daysAgo(0);
@@ -535,6 +542,7 @@ function proveAlignment() {
     misrecorded: [`docs/UPSTREAM.md: aligned at ${ALIGNED_AT}, and ${UNRECORDED}`],
     noted: ["docs/RULES.md: differs"],
     pathless: ["scripts/cut-edition.mjs: differs"],
+    edged: ["docs/TIGHT.md: differs"],
     stateless: overdue,
     fileless: [`docs/UPSTREAM.md: ${UPSTREAMLESS}`],
   };
@@ -1594,6 +1602,8 @@ function plantedDocs() {
     "docs/decisions/x0098-planted.md": record("0098", "Planted prefix"),
     "docs/decisions/0099-planted-twin-a.md": record("0099", "Planted twin a"),
     "docs/decisions/0099-planted-twin-b.md": record("0099", "Planted twin b"),
+    // An inherited record's words again, under a line of the project's own below the heading, which makes it no copy.
+    "docs/decisions/0100-planted-near-copy.md": record("0100", "Planted near copy", "Planted inherited twin a stands here.").replace("\n\nStatus:", "\nA line of its own under the heading.\n\nStatus:"),
     "docs/decisions/NOTES.txt": record("0002", "Planted inherited twin a"),
     [`docs/decisions/${"planted-".repeat(9)}long.txt`]: "A planted file that is no record.\n",
     "docs/inherited/0001-planted-inherited.md": Buffer.concat([Buffer.from(record("0001", "Planted inherited", `${DEFECTS.trim()}\n\nSee [gone](../GONE-INHERITED-PLANTED.md) here.`)), FOREIGN_BYTES, Buffer.from("\n")]),
@@ -1789,21 +1799,22 @@ function plantedDue() {
  * markdown, each record named out of the form and each pair that shares a number, in the project's own folder and in
  * the inherited one, each file of a registered folder that is named as no dated record is, a folder with no row, and
  * a file that is no markdown. A file that is no markdown beside the records is held to no cap on its name and is no
- * copy of a style's record, whatever it holds. A file of every defect is named for its dashes, its character no
- * reader sees, its bare citation and its banned word, and its misspelling where a speller stands on the path, which
- * reads a tracked file under a plain name once and passes over one under a hidden name or a name on its skip list and
- * a tracked path that is a folder on disk; the same file in the workflows' folder and in a record is named for the
- * first two alone, and the prose law's own document, a file named as the selftest is, the lint configuration, an
- * inherited record, a file declared generated in either way the attribute is written, a file that is no text, a file
- * the tree no longer holds and the file of a project kept inside are named for none, while a file the attributes file
- * names without declaring it generated is named for all, and a file three folders deep is read for its citation and
- * its word like any other. A file of two dashes is within the budget. A character out of each run the rule names is
- * named by its number, and a byte outside UTF-8 at its line, the first of two, and not in a file declared generated,
- * whose misspelling the speller is not handed either. A record is cited by bare number under either word, in the
- * singular and the plural, and not where a longer word ends in one, a fifth digit follows, a bracket opens the words
- * or its owner stands before it, and an owner clears a bare number on its own line and never one that is the opening
- * of a longer number. Each banned word is advised at its line by its own letters, and none where a letter is joined
- * on at a side the list wants a word's edge.
+ * copy of a style's record, whatever it holds, and no more is a record with a line of its own below its heading. A
+ * file of every defect is named for its dashes, its character no reader sees, its bare citation and its banned word,
+ * and its misspelling where a speller stands on the path, which reads a tracked file under a plain name once and
+ * passes over one under a hidden name or a name on its skip list and a tracked path that is a folder on disk; the
+ * same file in the workflows' folder and in a record is named for the first two alone, and the prose law's own
+ * document, a file named as the selftest is, the lint configuration, an inherited record, a file declared generated
+ * in either way the attribute is written, a file that is no text, a file the tree no longer holds and the file of a
+ * project kept inside are named for none, while a file the attributes file names without declaring it generated is
+ * named for all, and a file three folders deep is read for its citation and its word like any other. A file of two
+ * dashes is within the budget. A character out of each run the rule names is named by its number, and a byte outside
+ * UTF-8 at its line, the first of two, and not in a file declared generated, whose misspelling the speller is not
+ * handed either. A record is cited by bare number under either word, in the singular and the plural, and not where a
+ * longer word ends in one, a fifth digit follows, a bracket opens the words or its owner stands before it, and an
+ * owner clears a bare number on its own line and never one that is the opening of a longer number. Each banned word
+ * is advised at its line by its own letters, and none where a letter is joined on at a side the list wants a word's
+ * edge.
  *
  * Of the projects kept inside, one a workflow names is left alone, each other is named for that, the one with a guide
  * and no audit is named for it, a project a kept project keeps is not read, and a guide under docs/ or under the

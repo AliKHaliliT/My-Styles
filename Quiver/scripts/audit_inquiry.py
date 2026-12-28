@@ -3276,6 +3276,7 @@ LEDGER_POINTS: tuple[tuple[str, dict[str, str | None], tuple[str, ...]], ...] = 
     ("a question withdrawn by a record a folder above", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](../decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
     ("a claim linked through an anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#evidence) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
     ("a claim linked through an empty anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
+    ("two claims linked with nothing between the links, the first through an anchor", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[0001](claims/0001-planted-holds.md#evidence)[0002](claims/0002-planted-also.md) say so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n", "docs/claims/0002-planted-also.md": "# 0002. Planted also\n\nStatus: Supported\nDate: 2026-01-01\n\n## Claim\n\nIt holds.\n\n## Evidence\n\nA planted run.\n\n## Threats\n\nNone known.\n"}, ()),
     ("a claim linked through an anchor that holds a space", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-planted-holds.md#the evidence) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 1 names no claim", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
     ("a claim linked from a folder above", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](../claims/0001-planted-holds.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ()),
     ("a claim linked by a name with no words after its number", {"docs/QUESTIONS.md": "# Questions\n\nThe planted aim, and what would answer it.\n\n## Open\n\n### 1. Does the planted thing hold?\n\n[Claim 0001](claims/0001-.md) says so.\n\n### 2. Does the other hold?\n\nNot yet conjectured.\n\n### 3. Did the third matter?\n\nWithdrawn by [decision 0001](decisions/0001-planted-withdrawal.md).\n\n## Notes\n\nA closing section that asks nothing.\n"}, ("docs/QUESTIONS.md: question 1 names no claim", "docs/claims/0001-planted-holds.md: is linked from no question in docs/QUESTIONS.md")),
@@ -3860,7 +3861,7 @@ def no_other_repository() -> Generator[None]:
 
 
 def prove_recorded_points() -> int:
-    """Each point of the rule for a recorded observation, read without a run over a desk of the proof's own making that is a repository of its own, raises its findings and no other, and the not-run list names each artifact the desk's ignore file withholds, present or absent, and no artifact the desk holds or lacks, a folder the ignore file covers among those it holds once an artifact in it was added; before the desk is a repository it holds nothing and withholds nothing."""
+    """Each point of the rule for a recorded observation, read without a run over a desk of the proof's own making that is a repository of its own, raises its findings and no other, and the not-run list names each artifact the desk's ignore file withholds, present or absent, and no artifact the desk holds or lacks, a folder the ignore file covers among those it holds once an artifact in it was added; before the desk is a repository it holds nothing and withholds nothing; and of this tree itself a path and a pattern are each found where the tree holds what they name and not where it holds nothing of the kind."""
     failures = 0
     with tempfile.TemporaryDirectory() as scratch, no_other_repository():
         desk = desk_of(scratch, HELD_DESK)
@@ -3880,6 +3881,11 @@ def prove_recorded_points() -> int:
         withheld = withheld_artifacts(desk)
     if tuple(withheld) != WITHHELD_DUE:
         failures += broken(f"of a desk's recorded artifacts the not-run list named {withheld or 'none'}, where {list(WITHHELD_DUE)} was due")
+    # Of this tree's own paths the rule reads a plain one off git's list of them and hands git a pattern, one that
+    # holds every mark a pattern is written with among them.
+    held = [token for token in ("AGENTS.md", "docs/[A-Z]*?.md", "PLANTED-GHOST.md", "docs/[A-Z]*?.planted") if tree_holds(token, ROOT)]
+    if held != ["AGENTS.md", "docs/[A-Z]*?.md"]:
+        failures += broken(f"of a path this tree holds, a pattern that covers some, a path it lacks and a pattern that covers none, the rule for a recorded observation found {held or 'none'} in the tree, where the first two were due")
     return failures
 
 
@@ -5688,6 +5694,7 @@ def splice_points() -> list[tuple[str, str, list[tuple[int, str]]]]:
         ("a clause of four hundred characters", f"{long}: lower case follows.\n", [(1, long[-40:])]),
         ("a clause on the first line of two", "three word clause: lower case follows\nand the sentence wraps on.\n", [(1, "three word clause")]),
         ("a clause wrapped over two lines", wrapped.replace(" and ends", " and\nends") + ": lower case follows.\n", [(2, wrapped[-40:])]),
+        ("a clause whose colon opens the next line", "The clause ends on this line\n: lower case follows.\n", [(2, "The clause ends on this line")]),
         ("a clause inside a fence", "```text\nthree word clause: lower case follows.\n```\n", []),
         ("clauses under a heading, a table's row and the two lines a record opens with", neighbors, [(2, "first splice clause"), (4, "second splice clause"), (6, "third splice clause"), (8, "fourth splice clause")]),
         ("clauses in list items", items, [(2, "second bullet clause"), (3, "third bullet clause")]),
@@ -5697,7 +5704,7 @@ def splice_points() -> list[tuple[str, str, list[tuple[int, str]]]]:
 
 
 def prove_splice_points() -> int:
-    """Each point of the colon advice, read without a run from prose of the proof's own making, gives its clauses at their lines and no other: where a clause may open, what it may hold, how long it may run and how much of it is quoted, and the lines that are no prose or that open a block of their own."""
+    """Each point of the colon advice, read without a run from prose of the proof's own making, gives its clauses at their lines and no other: where a clause may open, what it may hold, how long it may run and how much of it is quoted, the line its colon stands on, one the colon opens among them, and the lines that are no prose or that open a block of their own."""
     failures = 0
     for name, text, due in splice_points():
         found = splice_candidates(text)
@@ -5718,6 +5725,7 @@ def form_points() -> list[tuple[str, str, list[int]]]:
     return [
         ("eight names in a paragraph", f"The paragraph names {eight} here.\n", [1]),
         ("seven names", f"The paragraph names {seven} here.\n", []),
+        ("eight names on a line that opens with a full stop", f". The paragraph names {eight} here.\n", [1]),
         ("eight links, two with a comma alone between them and one with no words", f"The paragraph links {' '.join(links[:5])} {links[5]},{links[6]} [](h.md) here.\n", [1]),
         ("seven names and an empty pair of marks", f"The paragraph names {seven} `` here.\n", []),
         ("seven links and a link with no path", f"The paragraph links {' '.join(links)} [h]() here.\n", []),
@@ -5730,7 +5738,7 @@ def form_points() -> list[tuple[str, str, list[int]]]:
 
 
 def prove_form_points() -> int:
-    """Each point of the form advice, read without a run from a text of the proof's own making, advises of a paragraph of eight references at the line it opens on and of no other: what counts as a reference, and the lines that are no prose."""
+    """Each point of the form advice, read without a run from a text of the proof's own making, advises of a paragraph of eight references at the line it opens on and of no other: what counts as a reference, and the lines that are no prose, one that opens with a full stop not among them."""
     failures = 0
     for name, text, due in form_points():
         advice: list[str] = []

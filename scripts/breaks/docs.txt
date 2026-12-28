@@ -64,41 +64,11 @@ BARE_CITATION | pattern | lookaround '(?<!inherited )' dropped
 BARE_CITATION | pattern | lookaround '(?<!own )' dropped
     The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
 
-OWNED_CITATION | pattern | alternative 'inherited ' dropped
-    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
-
-OWNED_CITATION | pattern | alternative 'own ' dropped
-    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
-
-OWNED_CITATION | pattern | alternative 'record' dropped
-    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
-
-OWNED_CITATION | pattern | anchor \b dropped
-    Only a line that also carries a longer number opening with the same four digits reads differently. Held by review.
-
 HOLDER | pattern | anchor ^ dropped
     The pattern is asked with match, which begins at the first character with the anchor or without it.
 
 REFERENCE | pattern | class member '\\n' dropped from '[^`\\n]'
     A paragraph's lines are joined with spaces before it is read, so it holds no line break.
-
-HISTORY_COMMANDS | element | *
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
-
-memory_for | return | `return HISTORY_ANSWERS if command in HISTORY_COMMANDS else RUN_ANSWERS` gives back None
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
-
-run_memory | branch | `RUN_ANSWERS is None` reads is not (opposite)
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
-
-run_memory | branch | the condition `opened` negated
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
-
-git | branch | the condition `args` negated
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
-
-git | guard | the check `memory is not None and key in memory` never fires, so its return is lost
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
 
 git | argument | `check=` dropped from `subprocess.run(["git", *args], cwd=ROOT, input=stdin, capture_outpu...`
     Without the word the call does what the word says, and lets a failing status be read.
@@ -108,9 +78,6 @@ git | argument | `text=` dropped from `subprocess.run(["git", *args], cwd=ROOT, 
 
 git | constant | True becomes False #2
     This is the word that asks for text, and the encoding named beside it asks the same.
-
-git | side-effect | `memory[key] = answer` never happens
-    The memory only saves asking git again, and within a run git gives the same answer each time it is asked.
 
 declared_generated | guard | the check `not tracked` never fires, so its return is lost
     With no tracked file, git is asked about none and answers with no field.
@@ -176,10 +143,7 @@ check_dispositions | guard | the check `not uncited` never fires, so its return 
     With nothing on the list, the loop that follows has nothing to judge.
 
 record_body | argument | the first two arguments of `text.replace("\r\n", "\n")` swapped
-    A record is read as text, where every line break arrives as one character, so there is no pair to replace.
-
-record_body | constant | 1 becomes 2
-    Only a record whose second line is neither blank nor its Status reads differently. Held by review.
+    The swap puts a carriage return before every line break of both bodies alike, and two bodies changed alike are equal exactly when they were.
 
 check_template_copies | condition | `not decisions.is_dir()` ignored in `not inherited.is_dir() or not decisions.is_dir()`
     A folder that is not there holds no file, so what follows finds nothing to judge.
@@ -204,12 +168,6 @@ unlanded_records | condition | `p` ignored in `p and is_record(p) and not p.star
 
 prose_blocks | guard | the filter `block` lets everything through
     An empty block holds no line to read.
-
-splice_candidates | constant | 2 becomes 3 #2
-    Only a line that opens with its colon reads differently, and a colon follows the word before it on the same line.
-
-splice_candidates | branch | `start <= colon` reads < (boundary)
-    Only a line that opens with its colon reads differently, and a colon follows the word before it on the same line.
 
 WORKFLOW_COMMENT | pattern | anchor $ dropped
     The words before it already run to the line's end, so the anchor adds nothing.
@@ -265,9 +223,6 @@ prose_paragraphs | constant | 0 becomes 1
 prose_paragraphs | pattern | anchor ^ dropped
     The pattern is asked with match, which begins at the first character with the anchor or without it.
 
-prose_paragraphs | pattern | quantifier + after '^\\s*\\d' changed, the part may be absent
-    Only a line that opens with a full stop reads differently. Held by review.
-
 record_title | constant | 1 becomes 2
     The part before the first separator is the same however many more the text is cut at.
 
@@ -279,9 +234,6 @@ standing_days | constant | 0 becomes 1
 
 check_state_text | pattern | anchor $ dropped
     The words before it already run to the line's end, so the anchor adds nothing.
-
-index_rows | constant | 1 becomes 2
-    Only an index that repeats its own heading inside itself reads differently. Held by review.
 
 index_rows | constant | 1 becomes 2 #3
     The part before the first separator is the same however many more the text is cut at.
@@ -297,12 +249,6 @@ check_below_top_level | constant | 1 becomes 2 #2
 
 check_docs_zone | guard | the check `not docs.is_dir()` never fires, so its return is lost
     Only a tree that has lost the folder git still tracks reads differently. Held by review.
-
-FROZEN_ROW | pattern | quantifier * after '[^)]+)\\) \\|.' changed, the part must be present
-    Only a row whose link has no words, or one with nothing between its bar and its words, reads differently, and the rows read here are the style's own guide's, which writes neither. Held by review.
-
-FROZEN_ROW | pattern | quantifier + after '^\\| \\[[^\\]]' changed, the part may be absent
-    Only a row whose link has no words, or one with nothing between its bar and its words, reads differently, and the rows read here are the style's own guide's, which writes neither. Held by review.
 
 alignment_base | condition | `born is None` ignored in `born is None or binding is None`
     With no commit that brought the aligned one, the comparison that follows gives back that same nothing.

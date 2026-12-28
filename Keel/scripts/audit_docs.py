@@ -2780,12 +2780,13 @@ def prove_folder_named_as_file() -> int:
 # The module's name is put together where it is planted, since a name this file spells out is one the project declares.
 # The project also keeps a project with an audit of its own, whose files are that audit's to hold, a file of every
 # defect among them, a file with a byte outside UTF-8 and a project of its own keeping; a folder with a guide and
-# no audit; the file of every defect under no guide; a guide the editions lay over a cut; a document that cites a
-# record by its number beside the same number with its owner; and a byte outside UTF-8 on a document's fifth line
-# and in four files the byte rule leaves alone, one declared generated, one that is no text, one inherited and one
-# git tracks and the tree no longer holds. A flat document that the list of living documents does not name is
-# held like one it names, to its path, its link, its tree, its floor claim, its form and its citation, each once,
-# while a document the list names is judged once and a file beside them that is no document is not read as one.
+# no audit; the file of every defect under no guide; a guide the editions lay over a cut; a document that cites three
+# records by number, each beside the same number with its owner, and a fourth beside a longer number with its owner;
+# and a byte outside UTF-8 on a document's fifth line and in four files the byte rule leaves alone, one declared
+# generated, one that is no text, one inherited and one git tracks and the tree no longer holds. A flat document that
+# the list of living documents does not name is held like one it names, to its path, its link, its tree, its floor
+# claim, its form and its citation, each once, while a document the list names is judged once and a file beside them
+# that is no document is not read as one.
 PROJECT_ROOTS = ("q", "_p9_x")
 UNLISTED = (
     "# Planted\n\nNames `docs/GHOST-PLANTED.md` and links [nowhere](NOWHERE-PLANTED.md) in passing.\n\n"
@@ -2793,6 +2794,13 @@ UNLISTED = (
     "Requires Python 3.11+ here.\n\n"
     f"The planted paragraph names {', '.join(f'`planted_{n}`' for n in range(DENSE_PARAGRAPH))} in one breath.\n\n"
     "See [the record](decisions/0001-planted-first.md) in passing.\n"
+)
+PROJECT_OWNED = (
+    "# Planted\n\n"
+    'The wire form is "decision 0001", the style\'s decision 0001, Planted.\n'
+    'The wire form is "record 0002", an inherited record 0002, Planted.\n'
+    'The wire form is "decisions 0003", our own decisions 0003, Planted.\n'
+    'The wire form is "decision 0004", beside the style\'s decision 00041, Planted.\n'
 )
 DEFECTS = "\u2014 \u2014 \u2014 \u200b\nSee decision 0001 in passing.\nWe delve into it here.\nThe reciever waits here.\n"  # codespell:ignore reciever
 FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
@@ -2836,7 +2844,7 @@ def planted_project() -> dict[str, bytes]:
         "guide-planted/AGENTS.md": b"# Planted guide\n",
         "plain-planted/notes.md": DEFECTS.encode(),
         "edition/overlay/AGENTS.md": "# A public guide\n\n\u2014 \u2014 \u2014\n".encode(),
-        "docs/PLANTED-OWNED.md": b'# Planted\n\nThe wire form is "decision 0001", the style\'s decision 0001, Planted.\n',
+        "docs/PLANTED-OWNED.md": PROJECT_OWNED.encode(),
         "docs/PLANTED-BYTES.md": b"\n# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
         "docs/PLANTED-DECLARED-BYTES.md": FOREIGN,
         ".gitattributes": b"docs/PLANTED-DECLARED-BYTES.md linguist-generated\n",
@@ -2867,6 +2875,7 @@ def planted_due() -> tuple[list[str], list[str]]:
         *(f"{rel} carries 3 em dashes" for rel in ("edition/overlay/AGENTS.md", "nested-planted.md", "plain-planted/notes.md")),
         "plain-planted/notes.md:1: carries U+200B, an invisible character",
         "plain-planted/notes.md:2: cites record 0001 by bare number",
+        "docs/PLANTED-OWNED.md:6: cites record 0004 by bare number",
         f"docs/PLANTED-BYTES.md:5: {FOREIGN_BYTE}",
         "README.md: claims Python 3.11+ while the tree declares 3.14",
         *(f"README.md:5: names the module `{root}.ghost`, which does not exist" for root in PROJECT_ROOTS),
@@ -2899,9 +2908,10 @@ def prove_planted_project() -> int:
     defect, a file with a byte outside UTF-8 and a project of its own keeping among them, while the file beside its
     folder and the file of every defect under no guide are read. A guide under the documents' own folder and one
     the editions lay over a cut make no project. A record's number beside the same number with its owner is no
-    bare citation. A byte outside UTF-8 is named at its line in a document, which is read on to its other finding,
-    and in no file that is declared generated, is no text, is inherited or is gone from the tree, and the file that
-    is no text and the inherited one are named for no character a reader cannot see.
+    bare citation, however the owner is written, and a longer number with its owner clears no shorter one. A byte
+    outside UTF-8 is named at its line in a document, which is read on to its other finding, and in no file that is
+    declared generated, is no text, is inherited or is gone from the tree, and the file that is no text and the
+    inherited one are named for no character a reader cannot see.
     """
     with tempfile.TemporaryDirectory() as scratch:
         root, hidden = Path(scratch) / "project", Path(scratch) / "hidden"
@@ -2931,16 +2941,16 @@ def prove_planted_project() -> int:
     return wrong(f"of the made-up project the audit said {strays[:3] or (done.stderr or done.stdout).strip()[-200:]} beyond what was due and left unsaid {missed[:3]}, in {len(found)} finding(s) and {len(advice)} advice where {len(wanted)} and {len(advised)} were due")
 
 
-# A made-up project every check passes: a guide with its index, a readme with a floor claim, a banned word and a
-# misspelling, the state file, a declared version, the ignore file, a map, a package under src/ with a door and a
-# subpackage, a workflow that names the project kept inside, and that project. Two things in it would be findings and
-# are none. The guide names a path the ignore file holds, under a folder the proof makes on disk, and two files
-# over the dash budget, each with a character no reader sees, a banned word and a record cited by its number
-# alone, are declared generated, one in each way the attribute is written. The readme's second misspelling is a
-# term of the project's own list, and a file git does not track holds the first one again.
+# A made-up project every check passes: a guide with its index, whose own words name its heading, a readme with a
+# floor claim, a banned word and a misspelling, the state file, a declared version, the ignore file, a map, a package
+# under src/ with a door and a subpackage, a workflow that names the project kept inside, and that project. Two
+# things in it would be findings and are none. The guide names a path the ignore file holds, under a folder the proof
+# makes on disk, and two files over the dash budget, each with a character no reader sees, a banned word and a record
+# cited by its number alone, are declared generated, one in each way the attribute is written. The readme's second
+# misspelling is a term of the project's own list, and a file git does not track holds the first one again.
 def clean_project() -> dict[str, bytes]:
     """The clean project's tracked files."""
-    guide = "# Planted\n\n## Documentation index\n\n| Document | What it is |\n| --- | --- |\n| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The map. |\n\nNames `.claude/worktrees/` in passing.\n"
+    guide = "# Planted\n\n## Documentation index\n\nThe rows under ## Documentation index register a document.\n\n| Document | What it is |\n| --- | --- |\n| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The map. |\n\nNames `.claude/worktrees/` in passing.\n"
     drawn = "# Map\n\n```text\nplanted/\n├── .github/\n├── docs/\n├── kept/\n├── scripts/\n├── src/\n│   └── planted/\n│       └── core/\n├── .codespellignore\n├── .gitattributes\n├── .gitignore\n├── PLANTED-DECLARED.md\n├── PLANTED-DECLARED-TRUE.md\n└── pyproject.toml\n```\n"
     declared = "\u2014 \u2014 \u2014 \u200b\nWe delve into it here.\nSee decision 0001 in passing.\n".encode()
     return {
@@ -3116,6 +3126,15 @@ ALIGNED_GUIDE = (
     "A row is quoted inside this line as | [docs/NOTES.md](docs/NOTES.md) | Notes. Frozen; do not edit. | and marks no file.\n"
 )
 POSTPONING = f"- Re-alignment past `{ALIGNED_AT}` is postponed, because the planted freeze holds"
+# One project's guide marks three more rows frozen, each at an edge of a row's shape: one with its words straight after
+# the bar, which is frozen, one that opens past the margin and one whose link has no words, which are no rows of the form.
+EDGED_GUIDE = ALIGNED_GUIDE.replace(
+    "| Notes. |\n",
+    "| Notes. |\n| [docs/TIGHT.md](docs/TIGHT.md) |Frozen; do not edit. |\n"
+    "  | [docs/INDENTED.md](docs/INDENTED.md) | Indented. Frozen; do not edit. |\n"
+    "| [](docs/WORDLESS.md) | Wordless. Frozen; do not edit. |\n",
+    1,
+)
 
 
 def aligned_project(at: str = f"at `{ALIGNED_AT}`", recorded: str = ALIGNED_AT, deferred: str = "") -> dict[str, bytes]:
@@ -3151,6 +3170,8 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
         "arrow": aligned_project(at="at the host's own commit"),
     }
     second = {"fresh": aligned_project(), "unrecorded": aligned_project(recorded=ELSEWHERE), "drifted": aligned_project(), "carried": aligned_project(), "noted": aligned_project()}
+    edges = {f"docs/{name}.md": f"# {name.capitalize()}\n\nA planted line.\n".encode() for name in ("TIGHT", "INDENTED", "WORDLESS")}
+    second["edged"] = aligned_project() | edges | {"AGENTS.md": EDGED_GUIDE.encode()}
     # One project's state file still postpones a re-alignment past a commit the project is no longer aligned to.
     second["answered"] = aligned_project(deferred=f"{POSTPONING.replace(ALIGNED_AT, ELSEWHERE)} ({today.isoformat()})\n")
     entry = f"### {today.isoformat()} A planted repair\n\nKind: defect\nPin: {ALIGNED_AT}\n\nThe repair stands in `docs/RULES.md` until the template lands it.\n"
@@ -3161,6 +3182,7 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
         "moved": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"], "docs/decisions/0002-planted-re-alignment.md": moved["docs/decisions/0001-planted-alignment.md"]},
         "late": {AUDIT_HOME: Path(__file__).read_bytes()},
         "arrow": {"docs/RULES.md": changed},
+        "edged": {name: data + b"A planted line more.\n" for name, data in edges.items()},
         "carried": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"Nothing open.\n", entry.encode())},
         # The changed file is named above the open entries, where the word carries nothing.
         "noted": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"a lead, not a verdict.\n", b"a lead, not a verdict, and `docs/RULES.md` is named here, above the open entries.\n")},
@@ -3289,6 +3311,8 @@ def grown_commits() -> list[dict[str, bytes]]:
         decisions + "0022-planted-dashes.md": dashed_record("0022", "Planted dashes"),
         decisions + "0023-planted-two-dashes.md": history_record("0023", "Planted two dashes", "Planted two dashes stands here. \u2014 \u2014"),
         decisions + "0024-planted-copy.md": history_record("0024", "Planted copy", "Planted adopted stands here.").replace(b"Status: Accepted", b"Status: Superseded by 0999").replace(b"\n", b"\r\n"),
+        # The adopted record's words again, under a line of the project's own below the heading, which makes it no copy.
+        decisions + "0029-planted-near-copy.md": history_record("0029", "Planted near copy", "Planted adopted stands here.").replace(b"\n\nStatus:", b"\nA line of its own under the heading.\n\nStatus:", 1),
         "docs/PLANTED-" + "N" * 70 + ".md": b"# Planted\n",
         "planted.bin": b"\0" + DASHED.encode() + b"\n",
     }
@@ -3403,7 +3427,7 @@ def history_wanted(commits: list[str]) -> dict[str, list[str]]:
 
 
 def prove_record_history() -> int:
-    """Over a repository of the proof's own making, a record is held to the name cap, to the dash budget and to its own first words from the commit that brought each rule and never before, a record of the style's that a project gained is named until a record of the project's own cites it, the adoption and an arrow apart, a copy of the style's record under the project's number is named whatever its line endings, each change a record does not admit is named once with the commit that made it, a file that is no record is held to the dash budget whatever its age, an arrow is told that the rule for gained records did not run on it, whatever it gained and when, where a project with no such records is told nothing, a floor claim is held to no version where the project declares none, and a clone that holds one commit alone is named for that and judged no further."""
+    """Over a repository of the proof's own making, a record is held to the name cap, to the dash budget and to its own first words from the commit that brought each rule and never before, a record of the style's that a project gained is named until a record of the project's own cites it, the adoption and an arrow apart, a copy of the style's record under the project's number is named whatever its line endings, where a record that holds a line of its own below its heading is no copy, each change a record does not admit is named once with the commit that made it, a file that is no record is held to the dash budget whatever its age, an arrow is told that the rule for gained records did not run on it, whatever it gained and when, where a project with no such records is told nothing, a floor claim is held to no version where the project declares none, and a clone that holds one commit alone is named for that and judged no further."""
     said, commits = history_findings()
     wanted = history_wanted(commits)
     failures = 0
@@ -3414,6 +3438,36 @@ def prove_record_history() -> int:
         if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
             failures += wrong(f"of the planted project {project} the audit said {found or 'nothing'} under the rules history decides, where {starts or 'nothing'} was due")
     return failures
+
+
+# A question no git answers, asked by the proof of the memory under a subcommand of each kind: its answer is
+# nothing, which is an answer the memory keeps like any other, and asking it changes nothing in any tree.
+UNANSWERED = "--planted-question-no-git-answers"
+
+
+def prove_run_memory() -> int:
+    """What git answers of history is kept for the life of the process and what it answers of the tree for one run alone: before a run the tree's memory is shut and a question of the tree is asked and not kept, inside a run it is open and holds what is asked there, a run inside a run neither opens nor shuts it, and after the run it is gone; an answer once kept comes back as kept, with git not asked again."""
+    kept, tree = ("log", UNANSWERED, ""), ("ls-files", UNANSWERED, "")
+    shut = RUN_ANSWERS is None and all(memory_for(command) is HISTORY_ANSWERS for command in ("log", "show", "rev-list", "rev-parse", "ls-tree")) and memory_for("ls-files") is None
+    unkept = git("ls-files", UNANSWERED)
+    with run_memory():
+        inside = RUN_ANSWERS
+        opened = inside is not None and inside is not HISTORY_ANSWERS and all(memory_for(command) is inside for command in ("ls-files", "diff", "check-attr", "for-each-ref"))
+        with run_memory():
+            nested = RUN_ANSWERS is inside
+        still = RUN_ANSWERS is inside
+        HISTORY_ANSWERS[kept] = "a planted answer"
+        try:
+            remembered = git("log", UNANSWERED)
+            asked = (git("ls-files", UNANSWERED), git("show", UNANSWERED))
+            held = inside is not None and tree in inside and ("show", UNANSWERED, "") in HISTORY_ANSWERS
+        finally:
+            for key in (kept, ("show", UNANSWERED, "")):
+                HISTORY_ANSWERS.pop(key, None)
+    said = (shut, unkept, opened, nested, still, remembered, asked, held, RUN_ANSWERS is None)
+    if said != (True, "", True, True, True, "a planted answer", ("", ""), True, True):
+        return wrong(f"the memory of git's answers was read as {said}: shut before a run, a tree question unkept there, open inside, unmoved by a run inside it, a kept answer given back, new answers kept where their kind belongs, and gone after, were due")
+    return 0
 
 
 def prove_postponements() -> int:
@@ -3445,7 +3499,7 @@ def prove_postponements() -> int:
 
 
 def prove_alignment() -> int:
-    """A project a day past the horizon is named, with a state file or without one, and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not."""
+    """A project a day past the horizon is named, with a state file or without one, and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not; a row of the guide is one the freeze reads where it opens at the margin with a link of words and a path, whatever stands between its last bar and the mark, and not where it opens past the margin or its link lacks words or a path."""
     today = date.today()
     said = alignment_findings(today)
     if date.today() != today:
@@ -3455,9 +3509,9 @@ def prove_alignment() -> int:
     drifted = ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", f"{AUDIT_HOME}: differs", "scripts/cut_edition.py: differs"]
     unrecorded = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT}, and {UNRECORDED}"]
     answered = [f"STATE.md:{STATE_CANON.split(chr(10)).index('- Nothing deferred.') + 1}: postpones the re-alignment past {ELSEWHERE}"]
-    wanted = {"aged": overdue, "stateless": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}
+    wanted = {"aged": overdue, "stateless": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "edged": ["docs/TIGHT.md: differs"], "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}
     failures = 0
-    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "stateless", "unrecorded", "unruled"):
+    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "edged", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "stateless", "unrecorded", "unruled"):
         found, starts = said.get(project, []), wanted.get(project, [])
         if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
             failures += wrong(f"of the planted project {project} the audit said {found or 'nothing'} of its alignment, where {starts or 'nothing'} was due")
@@ -4398,6 +4452,7 @@ def splice_points() -> list[tuple[str, str, list[tuple[int, str]]]]:
         ("a clause of four hundred characters", f"{long}: lower case follows.\n", [(1, long[-40:])]),
         ("a clause on the first line of two", "three word clause: lower case follows\nand the sentence wraps on.\n", [(1, "three word clause")]),
         ("a clause wrapped over two lines", wrapped.replace(" and ends", " and\nends") + ": lower case follows.\n", [(2, wrapped[-40:])]),
+        ("a clause whose colon opens the next line", "The clause ends on this line\n: lower case follows.\n", [(2, "The clause ends on this line")]),
         ("a clause inside a fence", "```text\nthree word clause: lower case follows.\n```\n", []),
         ("clauses under a heading, a table's row and the two lines a record opens with", neighbors, [(2, "first splice clause"), (4, "second splice clause"), (6, "third splice clause"), (8, "fourth splice clause")]),
         ("clauses in list items", items, [(2, "second bullet clause"), (3, "third bullet clause")]),
@@ -4405,7 +4460,7 @@ def splice_points() -> list[tuple[str, str, list[tuple[int, str]]]]:
 
 
 def prove_splice_points() -> int:
-    """Each point of the colon advice, read without a run from prose of the proof's own making, gives its clauses at their lines and no other: where a clause may open, what it may hold, how long it may run and how much of it is quoted, and the lines that are no prose or that open a block of their own."""
+    """Each point of the colon advice, read without a run from prose of the proof's own making, gives its clauses at their lines and no other: where a clause may open, what it may hold, how long it may run and how much of it is quoted, the line its colon stands on, one the colon opens among them, and the lines that are no prose or that open a block of their own."""
     failures = 0
     for name, text, due in splice_points():
         found = splice_candidates(text)
@@ -4423,6 +4478,7 @@ def form_points() -> list[tuple[str, str, list[int]]]:
     return [
         ("eight names in a paragraph", f"The paragraph names {eight} here.\n", [1]),
         ("seven names", f"The paragraph names {seven} here.\n", []),
+        ("eight names on a line that opens with a full stop", f". The paragraph names {eight} here.\n", [1]),
         ("eight links, two with a comma alone between them and one with no words", f"The paragraph links {' '.join(links[:5])} {links[5]},{links[6]} [](h.md) here.\n", [1]),
         ("seven names and an empty pair of marks", f"The paragraph names {seven} `` here.\n", []),
         ("seven links and a link with no path", f"The paragraph links {' '.join(links)} [h]() here.\n", []),
@@ -4435,7 +4491,7 @@ def form_points() -> list[tuple[str, str, list[int]]]:
 
 
 def prove_form_points() -> int:
-    """Each point of the form advice, read without a run from a text of the proof's own making, advises of a paragraph of eight references at the line it opens on and of no other: what counts as a reference, and the lines that are no prose."""
+    """Each point of the form advice, read without a run from a text of the proof's own making, advises of a paragraph of eight references at the line it opens on and of no other: what counts as a reference, and the lines that are no prose, one that opens with a full stop not among them."""
     failures = 0
     for name, text, due in form_points():
         advice: list[str] = []
@@ -5102,6 +5158,7 @@ def selftest() -> int:
         prove_proof_count,
         prove_named_checks,
         prove_unrun_proofs,
+        prove_run_memory,
         prove_pin_edges,
         prove_append_plants,
         prove_invariant_plants,
