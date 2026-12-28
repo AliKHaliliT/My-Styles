@@ -11,9 +11,13 @@ name: CI
 # holds carried law by digest, because a tag can move and a digest cannot.
 
 # A push to a branch of this repository is that branch's run, so a job runs on a pull request only
-# when the request comes from a fork, whose push never reaches this repository.
+# when the request comes from a fork, whose push never reaches this repository. A branch under save/
+# holds unfinished work that never lands, so nothing runs for it, and the tags are named beside it
+# because a list of branches alone would leave them out.
 on:
   push:
+    branches-ignore: ["save/**"]
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -42,6 +46,13 @@ jobs:
             echo "A landed branch is left behind main; delete it locally and on the remote, since main has moved past it."
             exit 1
           fi
+      - name: Saves still standing, advisory
+        continue-on-error: true
+        run: |
+          # A save holds a session's unfinished work on a branch of its own and never lands. The session drops it once
+          # the work has landed, and one whose remote refused that, or that never came back, leaves it to the owner, so
+          # the saves are listed, the oldest first, and the list decides nothing.
+          git for-each-ref --sort=committerdate --format='%(refname:lstrip=3), %(committerdate:relative) by %(authorname): %(contents:subject)' refs/remotes/origin/save
       - name: Evidence of a run this commit already passed
         id: evidence
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -134,12 +145,13 @@ jobs:
       - name: Lint and type-check the family's own tooling
         run: |
           python -m pip install ruff mypy
-          # The edition tool is one text. The artifact seats lint it under their own configuration, whose security
-          # rules its suppressions answer; no such rule is enabled here, so on the host's copy they read as unused.
+          # The edition tool is one text and the save tool another. The artifact seats lint both under their own
+          # configuration, whose security rules their suppressions answer; no such rule is enabled here, so on the
+          # host's copies they read as unused.
           # Preview is on for the nesting-depth rule alone, as in the seats' settings. explicit-preview-rules keeps
           # every other experimental rule of the newest ruff, which this job installs, out of the selection.
-          ruff check --isolated --preview --config "lint.explicit-preview-rules = true" --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/cut_edition.py' = ['RUF100']}" scripts Quiver/scripts
-          mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/break_points.py scripts/rehearse_adoption.py scripts/take_chain.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py
+          ruff check --isolated --preview --config "lint.explicit-preview-rules = true" --extend-select C901,PLR0915,PLR1702,FIX --config "lint.mccabe.max-complexity=10" --config "lint.pylint.max-nested-blocks=5" --config "lint.pylint.max-statements=50" --config "lint.per-file-ignores = {'Quiver/scripts/{cut_edition,save_work}.py' = ['RUF100']}" scripts Quiver/scripts
+          mypy --strict scripts/audit_family.py scripts/audit_treasury.py scripts/break_points.py scripts/rehearse_adoption.py scripts/take_chain.py Quiver/scripts/audit_inquiry.py Quiver/scripts/cut_edition.py Quiver/scripts/save_work.py
 
   # The tool that breaks the family's checks names its own targets, so a target it gains is asked for below
   # without a second list to keep.
@@ -277,6 +289,8 @@ jobs:
         run: python scripts/audit_docs.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
+      - name: Save tool selftest
+        run: python scripts/save_work.py --selftest
       - name: Docs
         run: python scripts/audit_docs.py
       - name: Lint
@@ -356,6 +370,8 @@ jobs:
         run: python scripts/audit_docs.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
+      - name: Save tool selftest
+        run: python scripts/save_work.py --selftest
       - name: Docs
         run: python scripts/audit_docs.py
       - name: Lint
@@ -435,6 +451,8 @@ jobs:
         run: python scripts/cut_release.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
+      - name: Save tool selftest
+        run: python scripts/save_work.py --selftest
       - name: Docs
         run: python scripts/audit_docs.py && python scripts/audit_design.py
       - name: Lint
@@ -485,6 +503,8 @@ jobs:
         run: python scripts/audit_inquiry.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
+      - name: Save tool selftest
+        run: python scripts/save_work.py --selftest
       - name: Audit
         run: python scripts/audit_inquiry.py
       - name: Install the demo arrow
@@ -556,6 +576,8 @@ jobs:
         run: npm audit
       - name: Edition selftest
         run: node scripts/cut-edition.mjs --selftest
+      - name: Save tool selftest
+        run: node scripts/save-work.mjs --selftest
       - name: Lint
         run: npm run lint
       - name: The lister of the docs audit's breaks, held to the same lint

@@ -31,6 +31,7 @@ my_package/
 ├── scripts/                    # Tracked repository tooling that ships with the template
 │   ├── audit_docs.py           # The docs audit; the gate's Docs command
 │   ├── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   ├── save_work.py            # The save tool; keeps unfinished work where it outlives the machine
 │   └── record_gemini_fixture.py # One real Gemini call, recorded into the replay fixture
 │
 ├── src/                        # The src layout; prevents importing the uninstalled tree

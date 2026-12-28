@@ -48,7 +48,8 @@ helm/
 │
 ├── scripts/                    # Tracked repository tooling
 │   ├── audit-docs.mjs          # The docs audit; the gate's Docs command
-│   └── cut-edition.mjs         # The edition tool; cuts the tree a public repository receives
+│   ├── cut-edition.mjs         # The edition tool; cuts the tree a public repository receives
+│   └── save-work.mjs           # The save tool; keeps unfinished work where it outlives the machine
 │
 ├── src/
 │   ├── app/                    # Composition root (bootstrap, providers, router)

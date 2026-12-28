@@ -92,6 +92,7 @@ my_project/
 ├── scripts/                    # Background jobs, CLI commands, and operational scripts
 │   ├── audit_docs.py           # The docs audit; the gate's Docs command
 │   ├── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   ├── save_work.py            # The save tool; keeps unfinished work where it outlives the machine
 │   ├── backup.sh               # Shell script for automated backups
 │   ├── create_admin.py         # CLI tool to securely bootstrap an admin user
 │   ├── peer_sync.py            # Cron job to sync VPN interface peers with the DB

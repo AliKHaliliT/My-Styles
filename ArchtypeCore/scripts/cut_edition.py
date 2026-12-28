@@ -37,8 +37,8 @@ USAGE = """usage: python scripts/cut_edition.py TIER DESTINATION [--silent]
 TIERS = ("snapshot", "hand-made", "bare")
 
 # What the style has a project keep, withheld from every tier below the snapshot: the guide and the state, the
-# documents and the records, the audits and this tool, the word list the spelling advisory reads, and the workflow
-# that runs the style's gate. A project names its own withholdings in the list below, one path to a line.
+# documents and the records, the audits, this tool and the save tool, the word list the spelling advisory reads, and
+# the workflow that runs the style's gate. A project names its own withholdings in the list below, one path to a line.
 STYLE_FILES = ("AGENTS.md", "STATE.md", ".codespellignore", ".github/workflows/ci.yml")
 STYLE_FOLDERS = ("docs/", "edition/")
 STYLE_TOOLS = (
@@ -48,6 +48,8 @@ STYLE_TOOLS = (
     "scripts/audit-docs.mjs",
     "scripts/audit-docs-selftest.mjs",
     "scripts/cut-edition.mjs",
+    "scripts/save_work.py",
+    "scripts/save-work.mjs",
 )
 WITHHELD_LIST = "edition/withheld.txt"
 # Files the public receives in another form than the workshop keeps, laid over the hand-made tier at the same path.
@@ -857,6 +859,7 @@ FIXTURE = {
     "edition/overlay/.github/workflows/ci.yml": "name: plain\n",
     "notes/private.txt": "kept back\n",
     "scripts/audit_docs.py": "VALUE = 1\n",
+    "scripts/save_work.py": "VALUE = 1\n",
     "tests/test_sample.py": "# the suite\nfrom sample import double\n\nVALUE = double(2)\n",
     "pyproject.toml": FIXTURE_MANIFEST,
     "src/sample/__init__.py": FIXTURE_MODULE,
@@ -925,7 +928,7 @@ def prove_hand_made(root: Path, out: Path) -> int:
     """The hand-made tier withholds the workshop, carries the code as written, lays the overlay, and rewrites the README for what it holds."""
     code, _, files = cut_fixture(root, out, "hand-made")
     readme = files.get("README.md", "")
-    held = [path for path in files if path.startswith(("docs/", "edition/", "notes/")) or path.endswith(("AGENTS.md", "STATE.md", "audit_docs.py", "cut_edition.py", ".codespellignore"))]
+    held = [path for path in files if path.startswith(("docs/", "edition/", "notes/")) or path.endswith(("AGENTS.md", "STATE.md", "audit_docs.py", "cut_edition.py", "save_work.py", ".codespellignore"))]
     failures = expect(code == 0 and not held, f"the hand-made tier carried what it withholds: {held}")
     failures += expect(files.get(".github/workflows/ci.yml") == "name: plain\n", "the overlay's workflow did not replace the style's")
     failures += expect(files.get("src/sample/__init__.py") == FIXTURE_MODULE, "the hand-made tier changed code it carries as written")

@@ -28,7 +28,8 @@ coinwise/
 │
 ├── scripts/
 │   ├── audit_docs.py           # The Docs command; checks the living documents mechanically
-│   └── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   ├── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   └── save_work.py            # The save tool; keeps unfinished work where it outlives the machine
 │
 ├── src/                        # The src layout; prevents importing the uninstalled tree
 │   └── coinwise/               # The installable package

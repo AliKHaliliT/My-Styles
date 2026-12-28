@@ -40,6 +40,8 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Prove the audit itself: `npm run docs:selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical; `npm run docs:selftest -- --first` stops at the first proof that fails)
 - Cut an edition: `npm run edition -- hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `npm run edition:selftest` (every tier and version cut from a project of the tool's own making)
+- Save unfinished work: `npm run save -- "<what is done and what comes next>"` (the whole tree as it stands, pushed to a branch of its own that never lands; with no words, how the tree stands against its last save; `npm run save -- --resume <save>` brings one back, `npm run save -- --take <save>` another session's, and `npm run save -- --drop` ends this tree's own; [docs/LANDING.md](docs/LANDING.md) says when)
+- Prove the save tool: `npm run save:selftest` (work saved, lost and brought back between machines of the tool's own making)
 - Build: `npm run build`
 - Preview the build: `npm run preview`
 

@@ -45,7 +45,8 @@ my_design/
 │   ├── audit_design.py         # The design audit; the three ledgers against the six rules
 │   ├── design_harness.py       # The harness; holds every design check to the brief while it runs
 │   ├── cut_release.py          # The release tool; cuts the maker's package and writes its record
-│   └── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   ├── cut_edition.py          # The edition tool; cuts the tree a public repository receives
+│   └── save_work.py            # The save tool; keeps unfinished work where it outlives the machine
 │
 ├── src/                        # The src layout; prevents importing the uninstalled tree
 │   └── loft/                   # The installable bench (rename to your package name)

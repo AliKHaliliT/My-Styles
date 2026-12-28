@@ -1401,9 +1401,9 @@ ALIGNMENT_SCOPE = "an alignment held to a record of the project's own, to the ho
 # The entry of the state file's Deferred section that postpones a re-alignment, which names the commit and gives a reason.
 POSTPONED = re.compile(r"^- Re-alignment past `?(?P<pin>[0-9a-f]{7,40})`? is postponed, because \w")
 # A row of the guide's index that marks its document as one the style carries verbatim, and what else a project
-# carries so, the audit, the edition tool and the folder of the style's records.
+# carries so, the audit, the edition tool, the save tool and the folder of the style's records.
 FROZEN_ROW = re.compile(r"^\| \[[^\]]+\]\((?P<path>[^)]+)\) \|.*Frozen; do not edit\.", re.MULTILINE)
-FROZEN_TOOLS = ("scripts/audit_inquiry.py", "scripts/cut_edition.py", "docs/inherited")
+FROZEN_TOOLS = ("scripts/audit_inquiry.py", "scripts/cut_edition.py", "scripts/save_work.py", "docs/inherited")
 # The words of the findings, which the proof of the rule reads back.
 UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to"
 DRIFTED = "a file the style carries verbatim changes only when the project re-aligns"
@@ -1448,7 +1448,7 @@ def check_alignment_record(problems: list[str], pin: str) -> None:
 
 
 def check_alignment_freeze(problems: list[str], base: str) -> None:
-    """The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, the edition tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed."""
+    """The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, the edition tool, the save tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed."""
     frozen = [*FROZEN_ROW.findall(git("show", f"{base}:./AGENTS.md")), *FROZEN_TOOLS]
     held = f"this project's commit {base[:12]}, from which its alignment is held; {DRIFTED}, and {REALIGNING}"
     carried = (ROOT / "docs/UPSTREAM.md").read_text(encoding="utf-8", errors="replace").partition("## Open")[2]
@@ -4852,9 +4852,9 @@ def prove_plain_locale() -> int:
 
 
 # The alignment proof's repository holds its projects each in a folder, with a copy of this audit, an edition tool, a
-# guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
-# file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
-# stands at its edge, and one project's audit stands on disk alone, in no commit.
+# save tool, a guide whose index marks one document frozen and one not, an upstream file, a record that names a commit
+# and a state file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so
+# every age stands at its edge, and one project's audit stands on disk alone, in no commit.
 ALIGNED_AT, ELSEWHERE = "0123456789ab", "ba9876543210"
 ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n"
 POSTPONING = f"- Re-alignment past `{ALIGNED_AT}` is postponed, because the planted freeze holds"
@@ -4882,6 +4882,7 @@ def aligned_project(at: str = f"at `{ALIGNED_AT}`", recorded: str = ALIGNED_AT, 
     return {
         AUDIT_HOME: Path(__file__).read_bytes(),
         "scripts/cut_edition.py": b"# The planted edition tool.\n",
+        "scripts/save_work.py": b"# The planted save tool.\n",
         "AGENTS.md": ALIGNED_GUIDE.encode(),
         "docs/RULES.md": b"# Rules\n\nA planted rule.\n",
         "docs/NOTES.md": b"# Notes\n\nA planted note.\n",
@@ -4935,6 +4936,7 @@ def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str,
             "AGENTS.md": ALIGNED_GUIDE.replace(" Frozen; do not edit.", "").encode(),
             "docs/inherited/0001-planted.md": b"# 0001. Planted\n",
             "scripts/cut_edition.py": b"# The planted edition tool, changed.\n",
+            "scripts/save_work.py": b"# The planted save tool, changed.\n",
             AUDIT_HOME: Path(__file__).read_bytes() + b"# A planted line the style never shipped.\n",
         },
     }
@@ -6279,7 +6281,7 @@ def prove_alignment() -> int:
         # The day turned while the proof ran, so every age it planted is a day off; the proof starts over.
         return prove_alignment()
     overdue = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT} for {HORIZON_DAYS + 1} days, past the {HORIZON_DAYS}-day horizon"]
-    drifted = ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", f"{AUDIT_HOME}: differs", "scripts/cut_edition.py: differs"]
+    drifted = ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", f"{AUDIT_HOME}: differs", "scripts/cut_edition.py: differs", "scripts/save_work.py: differs"]
     unrecorded = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT}, and {UNRECORDED}"]
     answered = [f"STATE.md:{STATE_CANON.split(chr(10)).index('- Nothing deferred.') + 1}: postpones the re-alignment past {ELSEWHERE}"]
     wanted = {"aged": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}

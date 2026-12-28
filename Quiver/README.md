@@ -42,7 +42,7 @@ quiver/
 │   ├── arrows/                 # One living manifest per arrow
 │   └── decisions/              # Immutable decision records
 │
-├── scripts/                    # Tracked repository tooling (the inquiry audit, the edition tool)
+├── scripts/                    # Tracked repository tooling (the inquiry audit, the edition and save tools)
 ├── util_resources/             # Tracked assets (the raw exports a pass's searches returned)
 ├── AGENTS.md                   # Agent entry point and the documentation index
 └── STATE.md                    # Living project state

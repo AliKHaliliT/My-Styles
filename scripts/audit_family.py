@@ -146,6 +146,12 @@ BLOCKS: list[Block] = [
         None,
         None,
     ),
+    (
+        "the save tool",
+        ["ArchtypeCore/scripts/save_work.py", "Keel/scripts/save_work.py", "Quiver/scripts/save_work.py", "Loft/scripts/save_work.py"],
+        None,
+        None,
+    ),
 ]
 
 # What each arrow carries verbatim from its style: (name, original, copy, start
@@ -285,6 +291,13 @@ CARRIES: list[Carry] = [
         "edition tool",
         "Keel/scripts/cut_edition.py",
         "Quiver/arrows/coinwise/scripts/cut_edition.py",
+        None,
+        None,
+    ),
+    (
+        "save tool",
+        "Keel/scripts/save_work.py",
+        "Quiver/arrows/coinwise/scripts/save_work.py",
         None,
         None,
     ),
@@ -589,6 +602,7 @@ TOOLS = [
     "scripts/break_points.py",
     "Keel/scripts/audit_docs.py",
     "Keel/scripts/cut_edition.py",
+    "Keel/scripts/save_work.py",
     "Quiver/scripts/audit_inquiry.py",
     "Loft/scripts/audit_design.py",
     "Loft/scripts/design_harness.py",

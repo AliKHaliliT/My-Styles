@@ -344,10 +344,10 @@ function proveQueueAge() {
 }
 
 // The alignment proof's repository holds its projects each in a folder, with a copy of the audit, a selftest, an
-// edition tool, a guide whose index marks one document frozen and one not, an upstream file, a record that names a
-// commit and a state file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days
-// ago, so every age stands at its edge, and one project's audit stands on disk alone, in no commit. The words of the
-// findings are the audit's own.
+// edition tool, a save tool, a guide whose index marks one document frozen and one not, an upstream file, a record
+// that names a commit and a state file. Its three commits are dated a day past the horizon, on the horizon's own day
+// and ten days ago, so every age stands at its edge, and one project's audit stands on disk alone, in no commit. The
+// words of the findings are the audit's own.
 const ALIGNED_AT = "0123456789ab";
 const ELSEWHERE = "ba9876543210";
 const ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n";
@@ -379,6 +379,7 @@ function alignedProject({ at = `at \`${ALIGNED_AT}\``, recorded = ALIGNED_AT, st
   return {
     "scripts/audit-docs.mjs": readFileSync(AUDIT),
     "scripts/cut-edition.mjs": "// The planted edition tool.\n",
+    "scripts/save-work.mjs": "// The planted save tool.\n",
     "scripts/audit-docs-selftest.mjs": "// The planted selftest.\n",
     "AGENTS.md": ALIGNED_GUIDE,
     "docs/RULES.md": "# Rules\n\nA planted rule.\n",
@@ -460,6 +461,7 @@ function alignmentCommits() {
       "AGENTS.md": ALIGNED_GUIDE.replace(" Frozen; do not edit.", ""),
       "docs/inherited/0001-planted.md": "# 0001. Planted\n",
       "scripts/cut-edition.mjs": "// The planted edition tool, changed.\n",
+      "scripts/save-work.mjs": "// The planted save tool, changed.\n",
       "scripts/audit-docs-selftest.mjs": "// The planted selftest, changed.\n",
       "scripts/audit-docs.mjs": Buffer.concat([readFileSync(AUDIT), Buffer.from("// A planted line the style never shipped.\n")]),
     },
@@ -537,7 +539,7 @@ function proveAlignment() {
   const wanted = {
     aged: overdue,
     respelled: overdue,
-    drifted: ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", "scripts/audit-docs-selftest.mjs: differs", "scripts/audit-docs.mjs: differs", "scripts/cut-edition.mjs: differs"],
+    drifted: ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", "scripts/audit-docs-selftest.mjs: differs", "scripts/audit-docs.mjs: differs", "scripts/cut-edition.mjs: differs", "scripts/save-work.mjs: differs"],
     unrecorded: [`docs/UPSTREAM.md: aligned at ${ALIGNED_AT}, and ${UNRECORDED}`],
     misrecorded: [`docs/UPSTREAM.md: aligned at ${ALIGNED_AT}, and ${UNRECORDED}`],
     noted: ["docs/RULES.md: differs"],

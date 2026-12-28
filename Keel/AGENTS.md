@@ -39,6 +39,8 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Prove the audit itself: `python scripts/audit_docs.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical; `--first` stops at the first proof that fails)
 - Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
+- Save unfinished work: `python scripts/save_work.py "<what is done and what comes next>"` (the whole tree as it stands, pushed to a branch of its own that never lands; with no words, how the tree stands against its last save; `--resume <save>` brings one back, `--take <save>` another session's, and `--drop` ends this tree's own; [docs/LANDING.md](docs/LANDING.md) says when)
+- Prove the save tool: `python scripts/save_work.py --selftest` (work saved, lost and brought back between machines of the tool's own making)
 
 The checks report at two levels. A failure is a verdict, it stops the
 command, and it means a rule the tool fully decides has been broken. A warning is

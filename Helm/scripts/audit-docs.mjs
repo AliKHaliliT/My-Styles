@@ -618,9 +618,9 @@ const ALIGNMENT_SCOPE = "an alignment held to a record of the project's own, to 
 // The entry of the state file's Deferred section that postpones a re-alignment, which names the commit and gives a reason.
 const POSTPONED = /^- Re-alignment past `?(?<pin>[0-9a-f]{7,40})`? is postponed, because \w/;
 // A row of the guide's index that marks its document as one the style carries verbatim, and what else a project
-// carries so, the audit with its selftest, the edition tool and the folder of the style's records.
+// carries so, the audit with its selftest, the edition tool, the save tool and the folder of the style's records.
 const FROZEN_ROW = /^\| \[[^\]]+\]\((?<path>[^)]+)\) \|.*Frozen; do not edit\./gm;
-const FROZEN_TOOLS = ["scripts/audit-docs.mjs", "scripts/audit-docs-selftest.mjs", "scripts/cut-edition.mjs", "docs/inherited"];
+const FROZEN_TOOLS = ["scripts/audit-docs.mjs", "scripts/audit-docs-selftest.mjs", "scripts/cut-edition.mjs", "scripts/save-work.mjs", "docs/inherited"];
 // The words of the findings, which the proof of the rule reads back.
 const UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to";
 const DRIFTED = "a file the style carries verbatim changes only when the project re-aligns";
@@ -660,7 +660,7 @@ function checkAlignmentRecord(pin) {
   if (!records.some((name) => readFileSync(join(decisions, name), "utf-8").includes(pin.slice(0, 7)))) problems.push(`docs/UPSTREAM.md: aligned at ${pin}, and ${UNRECORDED}`);
 }
 
-// The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, its selftest, the edition tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed.
+// The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, its selftest, the edition tool, the save tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed.
 function checkAlignmentFreeze(base) {
   const frozen = [...git("show", `${base}:./${GUIDE}`).matchAll(FROZEN_ROW)].map((row) => row.groups.path);
   const carried = readFileSync(join(ROOT, "docs", "UPSTREAM.md"), "utf-8").split("## Open").slice(1).join("## Open");

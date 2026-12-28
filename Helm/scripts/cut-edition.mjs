@@ -33,8 +33,8 @@ const TIERS = ["snapshot", "hand-made", "bare"];
 
 /**
  * What the style has a project keep, withheld from every tier below the snapshot: the guide and
- * the state, the documents and the records, the audits and this tool, the word list the spelling
- * advisory reads, and the workflow that runs the style's gate. A project names its own
+ * the state, the documents and the records, the audits, this tool and the save tool, the word list
+ * the spelling advisory reads, and the workflow that runs the style's gate. A project names its own
  * withholdings in the list below, one path to a line.
  */
 const STYLE_FILES = ["AGENTS.md", "STATE.md", ".codespellignore", ".github/workflows/ci.yml"];
@@ -46,6 +46,8 @@ const STYLE_TOOLS = [
   "scripts/audit-docs.mjs",
   "scripts/audit-docs-selftest.mjs",
   "scripts/cut-edition.mjs",
+  "scripts/save_work.py",
+  "scripts/save-work.mjs",
 ];
 const WITHHELD_LIST = "edition/withheld.txt";
 /** Files the public receives in another form than the workshop keeps, laid over the hand-made tier at the same path. */
@@ -894,7 +896,8 @@ const FIXTURE = {
   "edition/overlay/.github/workflows/ci.yml": "name: plain\n",
   "notes/private.txt": "kept back\n",
   "scripts/audit-docs.mjs": "export const VALUE = 1;\n",
-  "package.json": '{\n  "name": "sample",\n  "scripts": {\n    "build": "vite build",\n    "docs": "node scripts/audit-docs.mjs"\n  }\n}\n',
+  "scripts/save-work.mjs": "export const VALUE = 1;\n",
+  "package.json": '{\n  "name": "sample",\n  "scripts": {\n    "build": "vite build",\n    "docs": "node scripts/audit-docs.mjs",\n    "save": "node scripts/save-work.mjs"\n  }\n}\n',
   "eslint.config.js": FIXTURE_CONFIG,
   "src/sample.ts": FIXTURE_MODULE,
   "README.md": FIXTURE_README,
@@ -954,7 +957,7 @@ function proveSnapshot(root, out) {
 function proveHandMade(root, out) {
   const [code, , files] = cutFixture(root, out, "hand-made");
   const readme = files["README.md"] ?? "";
-  const held = Object.keys(files).filter((path) => /^(?:docs|edition|notes)\//.test(path) || /(?:AGENTS\.md|STATE\.md|audit-docs\.mjs|cut-edition\.mjs|\.codespellignore)$/.test(path));
+  const held = Object.keys(files).filter((path) => /^(?:docs|edition|notes)\//.test(path) || /(?:AGENTS\.md|STATE\.md|audit-docs\.mjs|cut-edition\.mjs|save-work\.mjs|\.codespellignore)$/.test(path));
   let failures = expect(code === 0 && held.length === 0, `the hand-made tier carried what it withholds: ${held}`);
   failures += expect(files[".github/workflows/ci.yml"] === "name: plain\n", "the overlay's workflow did not replace the style's");
   failures += expect(files["src/sample.ts"] === FIXTURE_MODULE, "the hand-made tier changed code it carries as written");

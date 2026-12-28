@@ -69,7 +69,7 @@ loft/
 │       └── services/           # Derivation of every measure (the two surveyors)
 │
 ├── docs/                       # Technical documentation (the annotated map lives at docs/ARCHITECTURE.md)
-├── scripts/                    # Tracked repository tooling (the audits, the harness, the release and edition tools)
+├── scripts/                    # Tracked repository tooling (the audits, the harness, the release, edition and save tools)
 ├── tests/                      # The design's checks, and the bench's suites mirroring the src structure
 ├── AGENTS.md                   # Agent entry point and the documentation index
 ├── STATE.md                    # Living project state

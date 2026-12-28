@@ -30,3 +30,6 @@ What must stay true about this product, one row per claim, each bound to the hol
 | Every theme's tokens clear the contrast floors, text at 4.5:1 and a control's edge at 3:1, against the surface and the card. | `tests/src/app/styles/tokens.test.ts` "clears the contrast floors" | listed cases |
 | An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut-edition.mjs` "proveSilent" | listed cases |
 | A file stripped for an edition differs from its source in comments and docstrings alone. | `scripts/cut-edition.mjs` "proveStrips" | listed cases |
+| A save moves no branch and changes neither the index nor a file of the tree it saves. | `scripts/save-work.mjs` "proveUntouched" | listed cases |
+| A save's branch that another hand has moved is never moved again by the session that made it. | `scripts/save-work.mjs` "proveOtherHands" | listed cases |
+| Work brought back on another machine is the work that was saved. | `scripts/save-work.mjs` "proveBroughtBack" | listed cases |

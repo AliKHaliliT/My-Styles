@@ -8,9 +8,13 @@ name: CI
 # name that moves, and the docs audit refuses a tag or a pin without its version.
 
 # A push to a branch of this repository is that branch's run, so a job runs on a pull request only
-# when the request comes from a fork, whose push never reaches this repository.
+# when the request comes from a fork, whose push never reaches this repository. A branch under save/
+# holds unfinished work that never lands, so nothing runs for it, and the tags are named beside it
+# because a list of branches alone would leave them out.
 on:
   push:
+    branches-ignore: ["save/**"]
+    tags: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -39,6 +43,13 @@ jobs:
             echo "A landed branch is left behind main; delete it locally and on the remote, since main has moved past it."
             exit 1
           fi
+      - name: Saves still standing, advisory
+        continue-on-error: true
+        run: |
+          # A save holds a session's unfinished work on a branch of its own and never lands. The session drops it once
+          # the work has landed, and one whose remote refused that, or that never came back, leaves it to the owner, so
+          # the saves are listed, the oldest first, and the list decides nothing.
+          git for-each-ref --sort=committerdate --format='%(refname:lstrip=3), %(committerdate:relative) by %(authorname): %(contents:subject)' refs/remotes/origin/save
       - name: Evidence of a run this commit already passed
         id: evidence
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -82,6 +93,8 @@ jobs:
         run: python scripts/audit_inquiry.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
+      - name: Save tool selftest
+        run: python scripts/save_work.py --selftest
       - name: Audit
         run: python scripts/audit_inquiry.py
 
