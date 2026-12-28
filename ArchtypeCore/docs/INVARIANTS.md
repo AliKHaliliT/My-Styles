@@ -30,6 +30,7 @@ What must stay true about this product, one row per claim, each bound to the hol
 | The shares of a run together hold every case exactly once, each test file whole. | `tests/test_shares.py` "test_the_shares_of_a_run_hold_every_case_once_and_each_suite_whole" | listed cases |
 | An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut_edition.py` "prove_silent" | listed cases |
 | A file stripped for an edition differs from its source in comments and docstrings alone. | `scripts/cut_edition.py` "prove_strips" | listed cases |
+| A file that may be run and a symbolic link are still that in an edition committed as its cut says. | `scripts/cut_edition.py` "prove_kinds" | listed cases |
 | A save moves no branch and changes neither the index nor a file of the tree it saves. | `scripts/save_work.py` "prove_untouched" | listed cases |
 | A save's branch that another hand has moved is never moved again by the session that made it. | `scripts/save_work.py` "prove_other_hands" | listed cases |
 | Work brought back on another machine is the work that was saved. | `scripts/save_work.py` "prove_brought_back" | listed cases |

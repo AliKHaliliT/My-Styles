@@ -18,13 +18,14 @@ import io
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
 import tokenize
 import tomllib
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,6 +81,9 @@ PATH_LIMIT = 248 if sys.platform == "win32" else 4000
 # Kinds that hold no comment by their nature, left out of the list of what a bare cut carried as written.
 PLAIN = (".md", ".json", ".typed", ".lock")
 TERMS = ("LICENSE", "COPYING", "NOTICE", "README")
+# What git keeps of a path that is more than a plain file, by the mode it writes: a file that may be run, a symbolic link,
+# whose bytes are the path it leads to, and a submodule, which is a commit of another repository and no file of this one.
+RUNS, LEADS, SUBMODULE = "100755", "120000", "160000"
 
 type Comment = tuple[int, int, str]
 type Span = tuple[int, int, int, str, bool]
@@ -96,6 +100,7 @@ class Cut:
     edition: dict[str, bytes] = field(default_factory=dict)
     withheld: list[str] = field(default_factory=list)
     foreign: set[str] = field(default_factory=set)
+    kinds: dict[str, tuple[str, str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     advice: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
@@ -119,9 +124,15 @@ def git(*args: str, data: bytes | None = None) -> bytes:
     return done.stdout if done.returncode == 0 else b""
 
 
-def tracked() -> list[str]:
-    """Every tracked path of this project, posix and relative to its root."""
-    return [path for path in git("ls-files", "-z").decode("utf-8").split("\0") if path]
+def tracked() -> dict[str, tuple[str, str]]:
+    """Every tracked path of this project, posix and relative to its root, with the mode git keeps for it and the name of its object."""
+    found: dict[str, tuple[str, str]] = {}
+    for entry in git("ls-files", "--stage", "-z").decode("utf-8").split("\0"):
+        if entry:
+            kept, path = entry.split("\t", 1)
+            mode, name, _ = kept.split(" ")
+            found[path] = (mode, name)
+    return found
 
 
 def blobs(paths: list[str]) -> dict[str, bytes]:
@@ -131,10 +142,13 @@ def blobs(paths: list[str]) -> dict[str, bytes]:
     found: dict[str, bytes] = {}
     for path in paths:
         header = stream.readline().split()
-        if len(header) != 3 or header[1] != b"blob":
+        if len(header) != 3:
             continue
-        found[path] = stream.read(int(header[2]))
+        # An object that is no file, as a submodule's commit is where this repository holds it, is read past.
+        data = stream.read(int(header[2]))
         stream.read(1)
+        if header[1] == b"blob":
+            found[path] = data
     return found
 
 
@@ -309,20 +323,22 @@ def redraw_trees(cut: Cut, path: str, text: str, present: set[str]) -> str:
     return "".join(runs)
 
 
+def among(present: Collection[str], target: str) -> bool:
+    """Whether a path is among the ones given, as a file, as a folder with something in it, or as the root of them all."""
+    return target in present or target == "." or any(kept.startswith(f"{target}/") for kept in present)
+
+
 def unlink(cut: Cut, path: str, text: str, present: set[str]) -> str:
     """A document with every link into a path the edition does not hold turned back into its words; an image it cannot show is a problem, since nothing stands in for a picture."""
     here = posixpath.dirname(path)
     count = 0
-
-    def held(target: str) -> bool:
-        return target in present or target == "." or any(kept.startswith(f"{target}/") for kept in present)
 
     def swap(match: re.Match[str]) -> str:
         nonlocal count
         target = match.group(3).split("#", 1)[0]
         if not target or "://" in target or target.startswith(("mailto:", "/")):
             return match.group(0)
-        if held(posixpath.normpath(posixpath.join(here, target))):
+        if among(present, posixpath.normpath(posixpath.join(here, target))):
             return match.group(0)
         if match.group(1):
             cut.problems.append(f"{path}: the image {match.group(3)} is not in the edition, and nothing stands in for a picture")
@@ -638,7 +654,10 @@ def laid_overlay(cut: Cut, paths: list[str]) -> dict[str, bytes]:
 
 def assemble(cut: Cut) -> None:
     """The edition whole, in memory: what the tier keeps, each nested project by its own tool, the documents rewritten, the sources stripped where the tier or the version asks, and the overlay on top."""
-    paths = tracked()
+    cut.kinds = tracked()
+    paths = list(cut.kinds)
+    # The bytes of a symbolic link are the path it leads to and no text of the project's, so nothing here rewrites them.
+    cut.foreign.update(path for path, (mode, _) in cut.kinds.items() if mode == LEADS)
     if cut.tier == "snapshot":
         cut.edition = blobs(paths)
         return
@@ -661,6 +680,22 @@ def assemble(cut: Cut) -> None:
         check_silence(cut, pattern)
     if not cut.nested and "LICENSE" not in cut.edition:
         cut.advice.append("no LICENSE at the edition's root; a public repository states its terms, and that file is the owner's to add")
+
+
+def give_kinds(cut: Cut) -> None:
+    """Every file of the edition with the kind git keeps for the file it came from, the overlay's where the overlay laid it. A symbolic link that leads to nothing in the edition refuses the cut, except in a snapshot, which carries one as it stands, and a submodule is named as left out."""
+    homes = ["", *(path[: -len("AGENTS.md")] for path in cut.kinds if path.endswith("/AGENTS.md"))]
+    laid = {home + path[len(home + OVERLAY) :]: path for home in homes for path in cut.kinds if cut.tier == "hand-made" and path.startswith(home + OVERLAY)}
+    cut.notes.extend(
+        f"{path}: a submodule, left out, since an edition carries the files of this repository and no other repository"
+        for path, (mode, _) in cut.kinds.items()
+        if mode == SUBMODULE and path not in cut.withheld
+    )
+    cut.kinds = {path: cut.kinds[laid.get(path, path)] for path in cut.edition}
+    for path in [path for path, (mode, _) in cut.kinds.items() if mode == LEADS and cut.tier != "snapshot"]:
+        to = cut.edition[path].decode("utf-8", "replace")
+        if not among(cut.edition, posixpath.normpath(posixpath.join(posixpath.dirname(path), to))):
+            cut.problems.append(f"{path}: a symbolic link to {to}, which is not in the edition; withhold it, or keep a file in its place")
 
 
 def refusal(destination: Path) -> str:
@@ -686,8 +721,51 @@ def overlong(destination: Path, paths: list[str], limit: int = PATH_LIMIT) -> st
     return f"under this destination {longest} would run to {length} characters, past the {limit} this system is sure to write; cut into a folder with a shorter path"
 
 
-def report(cut: Cut, destination: Path) -> None:
-    """What a cut did, in the order a reader checks it: what was asked and from which commit, what was written, what was changed on the way, and what is advised."""
+def runnable(mode: int) -> int:
+    """A file's mode with the mark that it may be run, given to whoever may read it, as git gives it."""
+    return mode | (mode & 0o444) >> 2
+
+
+def marked(target: Path, mark: Callable[[Path, int], None] = os.chmod) -> bool:
+    """Whether a file just written took the mark that it may be run. A system may refuse the mark or drop it without a word, and a folder shared from another system may show it on every file, where it says nothing of this one."""
+    before = target.stat().st_mode
+    try:
+        mark(target, runnable(before))
+    except OSError:
+        return False
+    return not before & 0o100 and bool(target.stat().st_mode & 0o100)
+
+
+def made_link(target: Path, to: bytes, system: str = sys.platform) -> bool:
+    """Whether a symbolic link now stands at a path. Windows asks a privilege for one, and git keeps a plain file in its place there, so none is made."""
+    if system == "win32":
+        return False
+    try:
+        os.symlink(to, os.fsencode(target))
+    except OSError:
+        return False
+    return True
+
+
+def write_out(cut: Cut, destination: Path) -> list[str]:
+    """The edition written to its destination, and for each file whose kind this system does not keep, the command that sets it in the edition's repository."""
+    commands: list[str] = []
+    for path, data in cut.edition.items():
+        target = destination / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode, name = cut.kinds.get(path, ("", ""))
+        if mode == LEADS and made_link(target, data):
+            continue
+        target.write_bytes(data)
+        if mode == LEADS:
+            commands.append(f'git update-index --cacheinfo "{mode},{name},{path}"')
+        elif mode == RUNS and not marked(target):
+            commands.append(f'git update-index --chmod=+x "{path}"')
+    return commands
+
+
+def report(cut: Cut, destination: Path, commands: list[str]) -> None:
+    """What a cut did, in the order a reader checks it: what was asked and from which commit, what was written, what was changed on the way, what is advised, and what is left to run once the edition's files are added to its repository."""
     version = "" if cut.tier == "snapshot" else (", silent," if cut.silent else ", attributed,")
     commit = git("rev-parse", "--short=12", "HEAD").decode("utf-8").strip()
     print(f"cut the {cut.tier} edition{version} from {commit} into {destination}")
@@ -698,6 +776,10 @@ def report(cut: Cut, destination: Path) -> None:
         print(f"advisory, {len(cut.advice)} item(s), decides nothing and gates nothing:")
         for item in cut.advice:
             print(f"  {item}")
+    if commands:
+        print(f"{len(commands)} file(s) may be run or are symbolic links, and this system keeps them as plain files; at the edition's root, after its files are added to its repository and before the commit, run:")
+        for command in commands:
+            print(f"  {command}")
 
 
 def run(tier: str, destination: Path, silent: bool, nested: bool) -> int:
@@ -708,6 +790,11 @@ def run(tier: str, destination: Path, silent: bool, nested: bool) -> int:
         return 1
     cut = Cut(tier, silent, nested)
     assemble(cut)
+    # The outermost cut gives every file its kind, so a nested one hands its files over plain.
+    if nested:
+        cut.kinds = {}
+    else:
+        give_kinds(cut)
     stop = overlong(destination, list(cut.edition))
     if stop:
         cut.problems.append(stop)
@@ -717,14 +804,11 @@ def run(tier: str, destination: Path, silent: bool, nested: bool) -> int:
         print(f"\n{len(cut.problems)} problem(s). Nothing was written.")
         return 1
     try:
-        for path, data in cut.edition.items():
-            target = destination / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        commands = write_out(cut, destination)
     except OSError as error:
         print(f"the system stopped the cut while it wrote, so the destination holds a part of it, which is the owner's to remove: {error}")
         return 1
-    report(cut, destination)
+    report(cut, destination, commands)
     return 0
 
 
@@ -751,7 +835,8 @@ def main() -> int:
 
 # The selftest's project, small enough to read whole: a README by the schema with the sentence that names the family,
 # a manifest and a module whose comments name the style in one block and not in another, a workflow the style runs
-# and the plain one the public receives, a path the project withholds, and a project nested inside with its own guide.
+# and the plain one the public receives, a path the project withholds, a project nested inside with its own guide, and
+# files that may be run and symbolic links in both, some laid by an overlay and some leading out of the inner project.
 QUOTES = '"' * 3
 
 
@@ -858,11 +943,18 @@ FIXTURE = {
     "edition/withheld.txt": "# what this project keeps back\nnotes/\n",
     "edition/overlay/.github/workflows/ci.yml": "name: plain\n",
     "notes/private.txt": "kept back\n",
+    "start.sh": "#!/bin/sh\necho started\n",
+    "serve.sh": "#!/bin/sh\necho served from the workshop\n",
+    "edition/overlay/serve.sh": "#!/bin/sh\necho served to the public\n",
     "scripts/audit_docs.py": "VALUE = 1\n",
     "scripts/save_work.py": "VALUE = 1\n",
     "tests/test_sample.py": "# the suite\nfrom sample import double\n\nVALUE = double(2)\n",
     "pyproject.toml": FIXTURE_MANIFEST,
     "src/sample/__init__.py": FIXTURE_MODULE,
+    "src/sample/part #1.py": "VALUE = 1\n",
+    "src/sample/NOTES.md": "# Notes\n\n[The manifest](../../pyproject.toml), [the package](../sample/__init__.py), [the root](../..), [the top](#notes), [a page](https://example.invalid/a), [a letter](mailto:a@example.invalid), [a root](/a) and [the guide](../../AGENTS.md).\n",
+    "src/sample/more/start.sh": "#!/bin/sh\necho not to be run\n",
+    "part.py": "src/sample/part #1.py",
     "README.md": FIXTURE_README,
     "arrows/inner/AGENTS.md": "# Inner Agent Guide\n",
     "arrows/inner/README.md": "# Inner\n\nAn inner project.\n\n## Conventions\n\nSee [the guide](AGENTS.md).\n",
@@ -870,20 +962,43 @@ FIXTURE = {
     "arrows/inner/src/inner.py": f"{QUOTES}Inner.{QUOTES}\n\nVALUE = 1  # one\n",
     "arrows/inner/edition/overlay/.github/workflows/ci.yml": "name: inner\n",
     "arrows/inner/edition/overlay/CONTRIBUTING.md": "# Contributing\n",
+    "arrows/inner/start.sh": "#!/bin/sh\necho started inside\n",
+    "arrows/inner/edition/overlay/serve.sh": "#!/bin/sh\necho served from inside\n",
+    "arrows/inner/shared": "../../src/sample",
+    "arrows/inner/top": "../..",
 }
-# What a second project adds to be refused: a docstring that names the style, an image the edition cannot show, and
-# a nested project with no tool of its own to cut it.
+# The fixture's paths that are more than plain files: the ones that may be run, the symbolic links, whose text is the path
+# each leads to, and two submodules in a folder the project withholds, the first at a commit the repository holds and the
+# second at one it does not. One start.sh is plain, in a folder whose name is as long as the overlay's, so a path taken
+# for the overlay's by its length alone would lend that kind to the one at the root.
+FIXTURE_RUNS = ("start.sh", "edition/overlay/serve.sh", "arrows/inner/start.sh", "arrows/inner/edition/overlay/serve.sh")
+FIXTURE_LINKS = ("part.py", "arrows/inner/shared", "arrows/inner/top", "guide.txt", "nowhere.txt")
+FIXTURE_SUBMODULES = ("notes/held", "notes/lib")
+# The same as an edition holds them below the snapshot, each by the path it came from: the ones that keep their place, and
+# at the hand-made tier the ones an overlay lays, each over a plain file or over none.
+FIXTURE_KEPT = {path: path for path in ("start.sh", "part.py", "arrows/inner/start.sh", "arrows/inner/shared", "arrows/inner/top")}
+FIXTURE_LAID = {"serve.sh": f"{OVERLAY}serve.sh", "arrows/inner/serve.sh": f"arrows/inner/{OVERLAY}serve.sh"}
+# What a second project adds to be refused: a docstring that names the style, an image the edition cannot show, a
+# symbolic link into what the edition withholds and one out of the repository, and a nested project with no tool of its own to cut it.
 FIXTURE_TOLD = {
     "src/sample/told.py": f"{QUOTES}As AGENTS.md says.{QUOTES}\n",
     "docs/map.png": "not a picture\n",
+    "guide.txt": "AGENTS.md",
+    "nowhere.txt": "/nowhere/at/all.txt",
     "README.md": FIXTURE_README.replace("A sample package.", "A sample package.\n\n![The map](docs/map.png)"),
 }
 
 
-def fixture_git(root: Path, *args: str) -> None:
-    """One git call in a fixture's tree, which must succeed."""
+def fixture_git(root: Path, *args: str) -> str:
+    """What one git call in a fixture's tree answers, a call that must succeed."""
     # The arguments are this script's own constants and git is the tool the family runs on.
-    subprocess.run(["git", *args], cwd=root, capture_output=True, check=True)  # noqa: S603, S607
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, check=True).stdout.decode("utf-8")  # noqa: S603, S607
+
+
+def listing(root: Path) -> dict[str, str]:
+    """Every path a repository's index holds, with its mode and the name of its object."""
+    entries = (entry.split("\t", 1) for entry in fixture_git(root, "ls-files", "--stage", "-z").split("\0") if entry)
+    return {path: kept for kept, path in entries}
 
 
 def build_fixture(root: Path, files: dict[str, str], nested_tool: bool) -> None:
@@ -894,15 +1009,39 @@ def build_fixture(root: Path, files: dict[str, str], nested_tool: bool) -> None:
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+    commit = ("-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m")
     fixture_git(root, "init", "-q")
-    fixture_git(root, "config", "core.autocrlf", "false")
+    # Every file stands plain on the disk, whatever the system, so git is told to go by the kinds it is given here.
+    with (root / ".git" / "config").open("a", encoding="utf-8") as settings:
+        settings.write("[core]\n\tautocrlf = false\n\tfileMode = false\n\tsymlinks = false\n")
     fixture_git(root, "add", "-A")
-    fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture")
+    links = [word for path, kept in listing(root).items() if path in FIXTURE_LINKS for word in ("--cacheinfo", f"{LEADS},{kept.split()[1]},{path}")]
+    fixture_git(root, "update-index", *links, "--chmod=+x", *(path for path in files if path in FIXTURE_RUNS))
+    fixture_git(root, *commit, "fixture")
+    # The first submodule's commit is the one just made, for which git has an answer that is no file, and the second's is none.
+    held = fixture_git(root, "rev-parse", "HEAD").strip()
+    for path, name in zip(FIXTURE_SUBMODULES, (held, "1" * len(held)), strict=True):
+        (root / path).mkdir(parents=True)
+        fixture_git(root, "update-index", "--add", "--cacheinfo", f"{SUBMODULE},{name},{path}")
+    fixture_git(root, *commit, "two submodules")
 
 
-def cut_fixture(root: Path, out: Path, *args: str) -> tuple[int, str, dict[str, str]]:
-    """One cut of a fixture by its own copy of this tool: how it ended, what it said, and what it wrote."""
-    asked = [sys.executable, "scripts/cut_edition.py", args[0], str(out), *args[1:]]
+# The tool as a system runs it that keeps neither the mark that a file may be run nor a symbolic link, so the commands it
+# prints there are proved on a system that keeps both.
+KEEPS_NEITHER = """import os, runpy, sys
+
+def refuse(*_):
+    raise OSError
+
+os.chmod = os.symlink = refuse
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+
+
+def cut_fixture(root: Path, out: Path, *args: str, neither: bool = False) -> tuple[int, str, dict[str, str]]:
+    """One cut of a fixture by its own copy of this tool, on a system that keeps neither the mark nor a symbolic link where asked: how it ended, what it said, and what it wrote."""
+    asked = [sys.executable, *(["-c", KEEPS_NEITHER] if neither else []), "scripts/cut_edition.py", args[0], str(out), *args[1:]]
     # The tool run is the fixture's copy of this file and the arguments are this script's constants.
     done = subprocess.run(asked, cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
     found = sorted(path for path in out.rglob("*") if path.is_file()) if out.exists() else []
@@ -916,17 +1055,41 @@ def expect(holds: bool, what: str) -> int:
     return 0 if holds else 1
 
 
-def prove_snapshot(root: Path, out: Path) -> int:
-    """The snapshot is every tracked file as it stands, the workshop's own among them."""
-    code, _, files = cut_fixture(root, out, "snapshot")
+def published(out: Path, said: str) -> dict[str, str]:
+    """What a repository made of an edition holds, once the commands the cut printed are run in it."""
+    for args in (("init", "-q"), ("-c", "core.autocrlf=false", "add", "--all", "--force")):
+        fixture_git(out, *args)
+    for line in said.splitlines():
+        if line.startswith("  git "):
+            fixture_git(out, *shlex.split(line)[1:])
+    return listing(out)
+
+
+def prove_kinds(root: Path, out: Path, said: str, came: dict[str, str], neither: bool = sys.platform == "win32") -> int:
+    """An edition committed as the cut says holds each file as the commit it was cut from does, its bytes, the mark that it may be run and a symbolic link alike, on a system that keeps the two and on one that keeps neither. The paths are given with the ones they came from, and any other path that is more than a plain file is one too many."""
+    whole = listing(root)
+    meant = {path: whole[source] for path, source in came.items()}
+    held = {path: kept for path, kept in published(out, said).items() if path in meant or not kept.startswith("100644")}
+    failures = expect(held == meant, f"the edition does not hold what the commit does, a file, its mark or its link: {out.name}")
+    special = sum(not kept.startswith("100644") for kept in meant.values())
+    asked = (re.findall(r"(\d+) file\(s\) may be run or are symbolic links", said), said.count("git update-index"))
+    return failures + expect(asked == (([str(special)], special) if neither else ([], 0)), f"a command was printed for a file the system kept, or none for one it did not: {out.name}")
+
+
+def prove_snapshot(root: Path, out: Path, neither: bool = sys.platform == "win32") -> int:
+    """The snapshot is every tracked file as it stands, the workshop's own among them, so a repository made of one holds the tree it was cut from. A submodule alone is left out, by name."""
+    code, said, files = cut_fixture(root, out, "snapshot", neither=neither)
     everything = [path for path in ("AGENTS.md", "docs/CONVENTIONS.md", "notes/private.txt", "arrows/inner/AGENTS.md", "scripts/cut_edition.py") if path in files]
     failures = expect(code == 0 and len(everything) == 5, "the snapshot left out a tracked file")
-    return failures + expect(files.get("src/sample/__init__.py") == FIXTURE_MODULE, "the snapshot changed a file it carried")
+    failures += expect(files.get("src/sample/__init__.py") == FIXTURE_MODULE, "the snapshot changed a file it carried")
+    named = [line.strip().split(":")[0] for line in said.splitlines() if ": a submodule, left out" in line]
+    failures += expect(named == [*FIXTURE_SUBMODULES], f"the snapshot did not name the submodules it left out, and nothing else: {named}")
+    return failures + prove_kinds(root, out, said, {path: path for path in listing(root) if path not in FIXTURE_SUBMODULES}, neither)
 
 
 def prove_hand_made(root: Path, out: Path) -> int:
     """The hand-made tier withholds the workshop, carries the code as written, lays the overlay, and rewrites the README for what it holds."""
-    code, _, files = cut_fixture(root, out, "hand-made")
+    code, said, files = cut_fixture(root, out, "hand-made")
     readme = files.get("README.md", "")
     held = [path for path in files if path.startswith(("docs/", "edition/", "notes/")) or path.endswith(("AGENTS.md", "STATE.md", "audit_docs.py", "cut_edition.py", "save_work.py", ".codespellignore"))]
     failures = expect(code == 0 and not held, f"the hand-made tier carried what it withholds: {held}")
@@ -938,7 +1101,11 @@ def prove_hand_made(root: Path, out: Path) -> int:
     failures += expect(NOTICES["hand-made"] in readme and "Built from [Keel]" in readme, "the attributed README lost its notice or its attribution")
     failures += expect("arrows/inner/src/inner.py" in files and "arrows/inner/AGENTS.md" not in files, "the nested project was not cut by its own tool")
     failures += expect("arrows/inner/CONTRIBUTING.md" in files, "the nested project's overlay was not laid")
-    return failures + expect("arrows/inner/.github/workflows/ci.yml" not in files, "a nested project carried a workflow no root reads")
+    failures += expect("arrows/inner/.github/workflows/ci.yml" not in files, "a nested project carried a workflow no root reads")
+    failures += expect("a submodule" not in said, "a submodule the project withholds was named")
+    failures += expect(files.get("src/sample/NOTES.md") == FIXTURE["src/sample/NOTES.md"].replace("[the guide](../../AGENTS.md)", "the guide"), "a link the edition can follow was changed, or one it cannot was kept")
+    failures += expect("src/sample/NOTES.md: 1 link(s) into withheld paths" in said, "a link turned back into its words went unreported")
+    return failures + prove_kinds(root, out, said, FIXTURE_KEPT | FIXTURE_LAID)
 
 
 def prove_silent(root: Path, out: Path) -> int:
@@ -967,7 +1134,8 @@ def prove_bare(root: Path, out: Path) -> int:
     failures += expect(NOTICES["bare"] in readme, "the bare README lost its notice")
     failures += expect(".github/workflows/ci.yml" not in files and "arrows/inner/CONTRIBUTING.md" not in files, "the bare tier took the overlay")
     failures += expect(files.get("Dockerfile") == FIXTURE["Dockerfile"] and "Dockerfile" in said, "a kind no strip proves itself on was changed or went unnamed")
-    return failures + expect(QUOTES not in files.get("arrows/inner/src/inner.py", QUOTES), "the nested project was not stripped by its own tool")
+    failures += expect(QUOTES not in files.get("arrows/inner/src/inner.py", QUOTES), "the nested project was not stripped by its own tool")
+    return failures + prove_kinds(root, out, said, FIXTURE_KEPT)
 
 
 def prove_refusals(root: Path, told: Path, out: Path) -> int:
@@ -985,6 +1153,8 @@ def prove_refusals(root: Path, told: Path, out: Path) -> int:
     failures += expect(code == 1 and not files and "Nothing was written." in said, "a silent cut that still names the style wrote something")
     failures += expect("src/sample/told.py:1: names 'AGENTS.md'" in said, "a docstring that names the style did not refuse the silent cut")
     failures += expect("the image docs/map.png is not in the edition" in said, "an image the edition cannot show raised nothing")
+    failures += expect("guide.txt: a symbolic link to AGENTS.md, which is not in the edition" in said, "a symbolic link into a withheld path did not refuse the cut")
+    failures += expect("nowhere.txt: a symbolic link to /nowhere/at/all.txt, which is not in the edition" in said, "a symbolic link out of the repository did not refuse the cut")
     return failures + expect("arrows/inner/: carries a guide of its own and no edition tool" in said, "a nested project with no tool was passed over")
 
 
@@ -1011,6 +1181,24 @@ def prove_links(root: Path, door: Path) -> int:
     return failures + expect(cut_fixture(root, door / "inside", "hand-made")[0] == 1 and not (root / "inside").exists(), "a destination inside the repository was accepted when a link led to it")
 
 
+def refused(path: Path, mode: int) -> None:
+    """A system that refuses the mark that a file may be run."""
+    raise OSError(f"{path.name} takes no mode {mode:o}")
+
+
+def prove_marks(scratch: Path) -> int:
+    """A mark goes to whoever may read the file. One a system refuses, drops or shows on every file is not taken for kept, nor a link it does not make for made."""
+    plain, shown = scratch / "plain.sh", scratch / "shown.bat"
+    for path in (plain, shown):
+        path.write_bytes(b"")
+    # Windows shows the mark on every file with this ending, and on another system the file is given it here.
+    shown.chmod(0o755)
+    failures = expect([runnable(mode) for mode in (0o644, 0o640, 0o600)] == [0o755, 0o750, 0o700], "the mark did not go to whoever may read the file, and to nobody else")
+    failures += expect(not marked(plain, refused) and not marked(plain, lambda path, mode: None), "a mark the system refused or dropped was taken for kept")
+    failures += expect(not marked(shown), "a mark the system shows on every file was taken for this one's own")
+    return failures + expect(not made_link(plain, b"elsewhere") and not made_link(scratch / "link", b"elsewhere", "win32"), "a link the system did not make was taken for made")
+
+
 def prove_strips() -> int:
     """A strip is trusted only through its proof: a text changed beyond its comments is refused, and a comment the line reader cannot place is left where it is."""
     failures = expect(not proven_python("x = 1  # c\n", "x = 2\n", None), "the proof passed a strip that changed a value")
@@ -1030,6 +1218,7 @@ def selftest() -> int:
         failures = prove_snapshot(root, out / "snapshot") + prove_hand_made(root, out / "hand-made")
         failures += prove_silent(root, out / "silent") + prove_bare(root, out / "bare")
         failures += prove_refusals(root, told, out) + prove_links(root, Path(scratch) / "door") + prove_strips()
+        failures += prove_snapshot(told, out / "told", neither=True) + prove_marks(Path(scratch))
     if failures:
         print(f"\n{failures} proof(s) failed. The tool does not cut what its law says.")
         return 1
