@@ -1,5 +1,7 @@
 # The upstream report
 
+This file is about what a project sends its style. A report on the project's own work, for any other reader, is a write-up, and [WRITEUPS.md](WRITEUPS.md) sets it out.
+
 This template is the style's single statement of its form, and it only stays that way if what a child learns flows back to it. When work against this template surfaces something the template itself should have had, the improvement belongs in the template first and in the project second; an improvement kept privately by one child is a quiet fork of the style. The same road carries defects. A child that works around something in the template's own bytes or behavior and tells nobody leaves every later child to hit it, so the road is also where a workaround is confessed.
 
 A project built from this template carries one living document for this, `UPSTREAM.md` at the top of `docs/`, registered by one index row and present from adoption on; the template itself has none, being the style. It is a document of the same kind as `STATE.md`. It holds what is pending between the project and its style, an entry is written when the work that produced it closes, and an entry is deleted when it is resolved, with anything worth keeping written into a decision record. Its schema is fixed:

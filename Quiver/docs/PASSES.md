@@ -70,7 +70,7 @@ A block is the owner's when the owner decided every item in it against the sourc
 
 ## The loop
 
-The loop is the inquiry's rhythm. A pass yields read evidence and conjectures; an arrow turns a conjecture into run evidence; a result reframes a question, or asks a new one, and opens a slice; the next pass is bounded to that slice and to the dates since the last record over it, less the index's lag. Over years this leaves a trail of small dated records per slice rather than one review nobody can date, and a thesis chapter is written from the ledger afterward, never kept beside it as a synthesis of its own; where a chapter or a paper is kept in the tree, it cites claims by number and title and works by key, so every sentence in it traces to the record behind it. A pass may close its record with what it cost, so the next type is chosen from data.
+The loop is the inquiry's rhythm. A pass yields read evidence and conjectures; an arrow turns a conjecture into run evidence; a result reframes a question, or asks a new one, and opens a slice; the next pass is bounded to that slice and to the dates since the last record over it, less the index's lag. Over years this leaves a trail of small dated records per slice rather than one review nobody can date, and a thesis chapter is written from the ledger afterward, never kept beside it as a synthesis of its own; the list of findings that stays with a chapter or a paper cites claims by number and title and works by key, so every sentence in it traces to the record behind it. A pass may close its record with what it cost, so the next type is chosen from data.
 
 ## Adopting an inquiry that has drafts
 

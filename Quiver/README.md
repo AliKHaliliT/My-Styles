@@ -54,6 +54,7 @@ quiver/
 - **Two-tier checking from birth**: shape rules gate, the stale-pin scan advises, and every advisory must be answered in writing.
 - **A dead end cannot be re-attempted unknowingly**: refuted conjectures stay in the ledger with reopening conditions.
 - **Proportional rigor**: the spine is complete, and every legal shortening costs exactly one recorded line.
+- **Findings written up by type**: a paper, a thesis chapter or a technical report is asked for by what it is for, written to a named target, and judged by a reader who has never seen the project.
 - **Host-kind by construction**: any artifact style loads as an arrow, and future arrows need not be code.
 
 ## Getting Started

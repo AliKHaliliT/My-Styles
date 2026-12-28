@@ -1,6 +1,6 @@
 # 0088. Compose a document from the ledger by number and key
 
-Status: Accepted
+Status: Superseded by [0163](0163-give-a-write-up-a-type-a-target-and-a-judge-of-its-own.md)
 Date: 2026-10-15
 
 ## Context

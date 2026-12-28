@@ -141,6 +141,12 @@ BLOCKS: list[Block] = [
         None,
     ),
     (
+        "the write-ups document",
+        ["ArchtypeCore/docs/WRITEUPS.md", "Keel/docs/WRITEUPS.md", "Helm/docs/WRITEUPS.md", "Quiver/docs/WRITEUPS.md", "Loft/docs/WRITEUPS.md"],
+        None,
+        None,
+    ),
+    (
         "the edition tool",
         ["ArchtypeCore/scripts/cut_edition.py", "Keel/scripts/cut_edition.py", "Quiver/scripts/cut_edition.py", "Loft/scripts/cut_edition.py"],
         None,
@@ -284,6 +290,13 @@ CARRIES: list[Carry] = [
         "editions document",
         "Keel/docs/EDITIONS.md",
         "Quiver/arrows/coinwise/docs/EDITIONS.md",
+        None,
+        None,
+    ),
+    (
+        "write-ups document",
+        "Keel/docs/WRITEUPS.md",
+        "Quiver/arrows/coinwise/docs/WRITEUPS.md",
         None,
         None,
     ),
