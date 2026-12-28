@@ -43,6 +43,12 @@ A step is handed no input. A break can leave a check reading what it was never m
 a proof that then read the input of whoever started the run would end or wait by how it was
 started, so one tree would give two verdicts.
 
+This tool reads Python. A check written in another language names a lister, a command that is
+handed the file's path and prints the file's breaks as JSON, each with its kind, its line, the
+span of bytes it replaces, what takes the span's place, its words and its scope. Each span is held
+to the file before any break is made, and a lister that fails or prints anything else stops the
+run with the reason.
+
 A ledger is a text file. A line that begins at the margin names a break by its scope, its kind and
 its words, as this tool prints them, and the indented lines under it give the reason it is
 accepted. A star in place of the words covers every break of that scope and kind, and a star in
@@ -832,7 +838,7 @@ type Need = tuple[str, ...]
 
 @dataclass(frozen=True)
 class Target:
-    """One text to break, the steps of its proof and its ledger; and where they apply, the other files that hold the same text, each broken with it, the commands that must end clean before the proof is asked, and the number of shares its run is cut into."""
+    """One text to break, the steps of its proof and its ledger; and where they apply, the other files that hold the same text, each broken with it, the commands that must end clean before the proof is asked, the number of shares its run is cut into, and the command that lists its breaks where the text is no Python."""
 
     file: str
     steps: tuple[Step, ...]
@@ -840,6 +846,7 @@ class Target:
     carries: tuple[str, ...] = ()
     needs: tuple[Need, ...] = ()
     shares: int = 1
+    lister: tuple[str, ...] = ()
 
 
 FAMILY_RUN: Step = (("{python}", "scripts/audit_family.py"), "The family's shared law is one text and every carried copy matches its original.")
@@ -869,6 +876,28 @@ TARGETS: dict[str, Target] = {
         carries=("ArchtypeCore/scripts/audit_docs.py", "Quiver/arrows/coinwise/scripts/audit_docs.py", "Loft/scripts/audit_docs.py"),
         needs=(("codespell", "--version"), ("git", "rev-parse", "--verify", "--quiet", "refs/heads/main")),
         shares=12,
+    ),
+    # The host's audit is one text in one seat. Its proof is its selftest, asked for the first failure, and its run, with
+    # the family audit's run after them, and like the docs audit's it needs the speller on the path and a local main,
+    # without which proofs of it skip.
+    "host": Target(
+        "Quiver/scripts/audit_inquiry.py",
+        ((("{python}", "Quiver/scripts/audit_inquiry.py", "--selftest", "--first"), "every rule fires"), (("{python}", "Quiver/scripts/audit_inquiry.py"), "The inquiry agrees with its own rules."), FAMILY_RUN),
+        "scripts/breaks/host.txt",
+        needs=(("codespell", "--version"), ("git", "rev-parse", "--verify", "--quiet", "refs/heads/main")),
+        shares=10,
+    ),
+    # The client's audit is written in the client's language, so its breaks come from the lister beside this file,
+    # which must prove itself before it is believed. Its proof is its own selftest, asked for the first failure, and
+    # its run, with the family audit's run after them, and like the docs audit's it skips plants where the speller or
+    # a local main is missing.
+    "client": Target(
+        "Helm/scripts/audit-docs.mjs",
+        ((("node", "Helm/scripts/audit-docs-selftest.mjs", "--first"), "every rule fires"), (("node", "Helm/scripts/audit-docs.mjs"), "The tree agrees with its own conventions"), FAMILY_RUN),
+        "scripts/breaks/client.txt",
+        needs=(("node", "scripts/break_points_js.mjs", "--selftest"), ("codespell", "--version"), ("git", "rev-parse", "--verify", "--quiet", "refs/heads/main")),
+        shares=8,
+        lister=("node", "scripts/break_points_js.mjs"),
     ),
 }
 
@@ -1054,6 +1083,38 @@ def ask(target: Target, source: bytes, pristine: Path, limit: float, copy: Path,
     return passed
 
 
+# What a lister prints for one break, each word with the kind of value it holds.
+LISTED: dict[str, type] = {"kind": str, "line": int, "start": int, "end": int, "new": str, "note": str, "scope": str}
+
+
+def listed(root: Path, target: Target, source: bytes) -> list[Break] | str:
+    """A target's breaks as its own lister prints them, or the reason they could not be had: a lister that could not be run or did not end clean, one that printed no list this tool can read, or one that named a span the file does not hold or a break that changes nothing."""
+    said = f"`{' '.join(target.lister)} {target.file}`"
+    try:
+        # The command is a target's own, written in this file. It reads from nowhere.
+        done = subprocess.run([*command_of(target.lister), target.file], cwd=root, env=quiet_env(), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, timeout=600.0)
+    except (OSError, subprocess.TimeoutExpired):
+        return f"{target.file}: its lister {said} could not be run to its end, so no break can be judged"
+    if done.returncode != 0:
+        return f"{target.file}: its lister {said} ended with status {done.returncode}, so no break can be judged"
+    try:
+        rows = json.loads(done.stdout)
+    except ValueError:
+        rows = None
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and all(type(row.get(word)) is kind for word, kind in LISTED.items()) for row in rows):
+        return f"{target.file}: its lister {said} printed no list of breaks this tool can read, so no break can be judged"
+    breaks = [Break(row["kind"], row["line"], row["start"], row["end"], row["new"].encode("utf-8"), row["note"], row["scope"]) for row in rows]
+    for one in breaks:
+        if not 0 <= one.start <= one.end <= len(source) or source[one.start : one.end] == one.new:
+            return f"{target.file}: its lister {said} named a break this file cannot take, `{one.note}` at bytes {one.start} to {one.end}, so no break can be judged"
+    return breaks
+
+
+def breaks_for(root: Path, target: Target, source: bytes) -> list[Break] | str:
+    """Every break of a target's text, listed by this tool where the text is Python and by the target's lister where it names one; or the reason no listing could be had."""
+    return listed(root, target, source) if target.lister else breaks_of(source)
+
+
 def campaign(root: Path, target: Target, workers: int, share: tuple[int, int] = (1, 1)) -> tuple[list[str], set[str], set[str]] | str:
     """Every break of one share of a target's text by its name, the names of those its proof lets pass, and the scopes the other shares hold; or the reason nothing could be judged. The share is its place among its count, the one share of one being the whole."""
     if not (root / ".git").is_dir():
@@ -1062,7 +1123,9 @@ def campaign(root: Path, target: Target, workers: int, share: tuple[int, int] = 
     if refused:
         return refused
     source = (root / target.file).read_bytes()
-    breaks = breaks_of(source)
+    breaks = breaks_for(root, target, source)
+    if isinstance(breaks, str):
+        return breaks
     names = names_of(breaks)
     owner = dealt(names, share[1])
     named = [(name, one) for name, one in zip(names, breaks, strict=True) if owner[one.scope] == share[0] - 1]
@@ -1464,6 +1527,51 @@ def prove_shares() -> int:
     return failures
 
 
+# A lister of the selftest's own, which prints what this tool lists for the file it is handed, so a target that
+# names it must be judged exactly as the same target without it; and what it prints instead where it is to be refused.
+PLANTED_LISTER = "scripts/list_breaks.py"
+LISTER = '''import json
+import sys
+
+sys.path.insert(0, "scripts")
+import break_points
+
+SAID
+source = open(sys.argv[1], "rb").read()
+print(json.dumps([{"kind": one.kind, "line": one.line, "start": one.start, "end": one.end, "new": one.new.decode(), "note": one.note, "scope": one.scope} for one in break_points.breaks_of(source)]))
+'''
+LISTING = Target("scripts/audit_family.py", ((("{python}", "scripts/audit_family.py", "--selftest"), "The family audit's rules fire on every planted defect."), FAMILY_RUN), "scripts/breaks/family.txt", lister=("{python}", PLANTED_LISTER))
+
+
+def prove_lister() -> int:
+    """A target that names a lister is judged by the breaks the lister prints, which for a lister that prints this tool's own listing is the judgment the tool makes alone; and a lister that fails, prints no list, prints a list with a word missing, names a span past the file's end or a break that changes nothing, or cannot be run, stops the run with the reason."""
+    failures = 0
+    with tempfile.TemporaryDirectory() as scratch:
+        planted_tree(Path(scratch), "", more={PLANTED_LISTER: LISTER.replace("SAID\n", "")})
+        run = campaign(Path(scratch), LISTING, 1)
+    if isinstance(run, str) or len(run[0]) != PLANTED_COUNT or run[1] != set(PLANTED_PASSES):
+        failures += wrong(f"a target listed by a lister was to pass {len(PLANTED_PASSES)} of {PLANTED_COUNT} breaks, and the run said {run if isinstance(run, str) else (len(run[0]), sorted(run[1]))!r}")
+    past = 'print(json.dumps([{"kind": "constant", "line": 1, "start": 0, "end": 10 ** 9, "new": "", "note": "planted past the end", "scope": "x"}]))\nsys.exit(0)'
+    same = 'print(json.dumps([{"kind": "constant", "line": 1, "start": 0, "end": 0, "new": "", "note": "planted to change nothing", "scope": "x"}]))\nsys.exit(0)'
+    short = 'print(json.dumps([{"kind": "constant", "line": 1, "start": 0, "end": 1, "new": "", "note": "planted without a scope"}]))\nsys.exit(0)'
+    refusals: tuple[tuple[str, tuple[str, ...], str], ...] = (
+        ("sys.exit(3)", LISTING.lister, "ended with status 3"),
+        ('print("no list")\nsys.exit(0)', LISTING.lister, "printed no list of breaks this tool can read"),
+        ('print(json.dumps({"kind": "constant"}))\nsys.exit(0)', LISTING.lister, "printed no list of breaks this tool can read"),
+        (short, LISTING.lister, "printed no list of breaks this tool can read"),
+        (past, LISTING.lister, "named a break this file cannot take, `planted past the end`"),
+        (same, LISTING.lister, "named a break this file cannot take, `planted to change nothing`"),
+        ("", ("a-command-no-machine-holds",), "could not be run to its end"),
+    )
+    for said, lister, needle in refusals:
+        with tempfile.TemporaryDirectory() as scratch:
+            planted_tree(Path(scratch), "", more={PLANTED_LISTER: LISTER.replace("SAID", said)})
+            refused = campaign(Path(scratch), Target(LISTING.file, LISTING.steps, LISTING.ledger, lister=lister), 1)
+        if not isinstance(refused, str) or needle not in refused:
+            failures += wrong(f"a lister that was to be refused with {needle!r} was answered {refused if isinstance(refused, str) else 'with a run'!r}")
+    return failures
+
+
 # A step and a need that end clean only where they can read nothing.
 READS_NOTHING: tuple[str, ...] = ("{python}", "-c", "import sys; sys.exit(1 if sys.stdin.read() else 0)")
 
@@ -1541,8 +1649,8 @@ def prove_red_exit() -> int:
 
 
 def selftest() -> int:
-    """The lister names every kind of break and no proof's code, each agreement and disagreement of a ledger and a run is read rightly, a campaign over a tree of its own making catches and passes what it must and leaves the tree alone, an unfit tree is refused, a text kept in two places is broken in both, a run is cut into shares that judge a ledger between them, a step reads nothing of the run's own input, and a run that finds something ends with a failing status."""
-    failures = prove_kinds() + prove_ledger() + prove_campaign() + prove_refusals() + prove_carries() + prove_shares() + prove_no_input() + prove_red_exit()
+    """The lister names every kind of break and no proof's code, each agreement and disagreement of a ledger and a run is read rightly, a campaign over a tree of its own making catches and passes what it must and leaves the tree alone, an unfit tree is refused, a text kept in two places is broken in both, a run is cut into shares that judge a ledger between them, a target's own lister is believed only as far as the file bears it out, a step reads nothing of the run's own input, and a run that finds something ends with a failing status."""
+    failures = prove_kinds() + prove_ledger() + prove_campaign() + prove_refusals() + prove_carries() + prove_shares() + prove_lister() + prove_no_input() + prove_red_exit()
     if failures:
         print(f"{failures} proof(s) of the tool failed.")
         return 1
@@ -1590,7 +1698,11 @@ def main() -> int:
         return 0
     if "--list" in options:
         for name in names:
-            print("\n".join(names_of(breaks_of((ROOT / TARGETS[name].file).read_bytes()))))
+            listing = breaks_for(ROOT, TARGETS[name], (ROOT / TARGETS[name].file).read_bytes())
+            if isinstance(listing, str):
+                print(listing)
+                return 1
+            print("\n".join(names_of(listing)))
         return 0
     workers = [int(word.removeprefix("--workers=")) for word in options if word.startswith("--workers=")]
     shares = [(int(place), int(count)) for place, _, count in (word.removeprefix("--share=").partition("/") for word in options if word.startswith("--share="))]

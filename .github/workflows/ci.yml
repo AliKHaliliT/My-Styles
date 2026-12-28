@@ -185,10 +185,21 @@ jobs:
         run: |
           # The docs audit proves its rules only over a clean tree of the package seat, which takes that seat's
           # development tools and what its package imports, and its proof of a landed branch skips where the
-          # checkout holds no main of its own.
+          # checkout holds no main of its own. The host's audit and the client's take the speller among those
+          # tools, and that main, as well.
           python -c "import tomllib; p = tomllib.load(open('Keel/pyproject.toml', 'rb')); print('\n'.join(p['project'].get('dependencies', []) + p.get('dependency-groups', {}).get('dev', [])))" > "$RUNNER_TEMP/proof-requirements.txt"
           python -m pip install --quiet -r "$RUNNER_TEMP/proof-requirements.txt"
           git rev-parse --verify --quiet refs/heads/main > /dev/null || git branch main origin/main
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        if: startsWith(matrix.target, 'client')
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: Helm/package-lock.json
+      - name: The client's packages, whose parser lists the breaks of a check in its language
+        if: startsWith(matrix.target, 'client')
+        working-directory: Helm
+        run: npm ci
       - name: The tool proves itself
         # The step reads the selftest's closing words, so a selftest that ends clean without having run is no pass.
         run: python scripts/break_points.py --selftest | tee /dev/stderr | grep -q "The tool lists, asks, judges and fails as it should."
@@ -547,6 +558,9 @@ jobs:
         run: node scripts/cut-edition.mjs --selftest
       - name: Lint
         run: npm run lint
+      - name: The lister of the docs audit's breaks, held to the same lint
+        # It stands at the repository's root, beside the tool that asks it, where no seat's lint reads it.
+        run: npx eslint --stdin --stdin-filename scripts/break_points_js.mjs < ../scripts/break_points_js.mjs
       - name: Type-check
         run: npm run typecheck
       - name: Build

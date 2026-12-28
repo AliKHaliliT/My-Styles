@@ -1,0 +1,314 @@
+# Breaks of Helm/scripts/audit-docs.mjs that its proofs let pass, each one judged and accepted for the reason under it.
+# The tool that reads this file is scripts/break_points.py, and its opening words say how a line is written.
+
+LIVING | element | `"docs/ARCHITECTURE.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/BASELINE.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/CONVENTIONS.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/INVARIANTS.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/LIVING.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/PROSE.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LIVING | element | `"docs/RECORDS.md"` dropped from an array of 10
+    A flat document under docs/ is held to the same rules whether the list names it or not.
+
+LINK | pattern | quantifier + after "*\\]\\(([^)\\s]" changed, the part may be absent
+    A link with no path resolves to the page's own folder, which is there.
+
+UPSTREAM_ENTRY | pattern | anchor $ dropped
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+LINK_TARGET | pattern | class member "\\s" dropped from "[^)\\s]"
+    Only a record that writes a target with a space in it, which is no link, beside a file of that name reads differently. Held by review.
+
+LINK_TARGET | pattern | quantifier + after "\\]\\(([^)\\s]" changed, the part may be absent
+    An empty target is replaced by itself, and it resolves to the record's own folder.
+
+BARE_CITATION | pattern | lookaround "(?<!'s )" dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+BARE_CITATION | pattern | lookaround "(?<!inherited )" dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+BARE_CITATION | pattern | lookaround "(?<!own )" dropped
+    The owner's word before a number is read twice, once here and once by the pattern beside this one, and either reading alone clears the mention.
+
+REFERENCE | pattern | class member "\\n" dropped from "[^`\\n]"
+    A paragraph's lines are joined with spaces before it is read, so it holds no line break.
+
+git | element | `"ignore"` dropped from an array of 3 #2
+    With the third place left out the call's error stream is piped and thrown away, which shows as much as ignoring it.
+
+drawnEntries | pattern | anchor $ dropped
+    Only a name drawn behind a slash reads differently, and a tree draws a folder by its name with the slash after it. Held by review.
+
+looksLikePath | condition | `!token.includes("/")` ignored in `!token.includes("/") || token.includes(" ")`
+    A token with no slash passes for a path only where the root holds its name, and then it exists.
+
+ignored | element | `"-q"` dropped from an array of 4
+    Only what git prints changes, and it is not read.
+
+ignored | condition | `status === 1` ignored in `status === 0 || status === 1`
+    A path git does not ignore has no ignored folder above it, so asking each folder in turn ends with the same answer.
+
+ignored | constant | 1 becomes 2
+    A path git does not ignore has no ignored folder above it, so asking each folder in turn ends with the same answer.
+
+ignored | pattern | quantifier + after "\\/" changed, the part may be absent
+    The pattern takes the slashes at the text's end or, where there are none, nothing, which leaves the text as the line does either way.
+
+proseParagraphs | constant | 0 becomes 1
+    The start is set anew at each paragraph's first line.
+
+proseParagraphs | branch | `buffer.length > 0` reads >= (boundary)
+    A paragraph of no lines names no reference, so counting it changes nothing.
+
+proseParagraphs | branch | `buffer.length > 0` reads >= (boundary) #2
+    A paragraph of no lines names no reference, so counting it changes nothing.
+
+checkRecordCitations | pattern | class member "\\\\" dropped from "[\\\\/]"
+    A path is written with forward slashes where the proofs are asked, so the other slash is never met there. Held by review for a Windows desk, where the selftest catches the break.
+
+top level | pattern | class member "\\\\" dropped from "[\\\\/]"
+    A path is written with forward slashes where the proofs are asked, so the other slash is never met there. Held by review for a Windows desk, where the selftest catches the break.
+
+top level | pattern | alternative "#" dropped
+    A link with no path resolves to the page's own folder, which is there.
+
+top level | condition | `entry` ignored in `entry && TREE_FILE.test(entry)`
+    An empty entry matches no file's name.
+
+isBefore | condition | `Boolean(other)` ignored in `Boolean(other) && commit !== other`
+    Every caller hands it a commit to compare with, so the test for none never decides.
+
+standingDays | constant | 0 becomes 1
+    One day is as far from two horizons as none.
+
+top level | pattern | anchor $ dropped #3
+    The words before it already run to the line's end, so the anchor adds nothing.
+
+indexRows | guard | the check `!agents.includes("## Documentation index")` never fires, so its return is lost
+    Without the heading the cut that follows gives back the same nothing.
+
+top level | pattern | anchor $ dropped #4
+    Every name read here ends in the ending, and a name that holds it twice keeps small letters whichever one is taken.
+
+top level | pattern | anchor $ dropped #5
+    Every name read here ends in the ending, and a name that holds it twice keeps small letters whichever one is taken.
+
+alignmentBase | condition | `born === null` ignored in `born === null || binding === null`
+    With no commit that brought the aligned one, the comparison that follows gives back that same nothing.
+
+postpones | argument | the first two arguments of `sameCommit(POSTPONED.exec(raw)?.groups.pin ?? "no commit", pin)` swapped
+    The comparison reads the same from either side.
+
+stalePostponements | argument | the first two arguments of `sameCommit(named, pin)` swapped
+    The comparison reads the same from either side.
+
+checkUpstream | argument | the first two arguments of `sameCommit(pinned[1], filePin)` swapped
+    The comparison reads the same from either side.
+
+addedCommits | condition | `current !== null` ignored in `line && current !== null`
+    The log opens with a commit's line, and an empty line names no file anyone asks for.
+
+addedCommits | condition | `line` ignored in `line && current !== null`
+    The log opens with a commit's line, and an empty line names no file anyone asks for.
+
+checkRecordNames | pattern | class member "/" dropped from "[\\\\/]"
+    Where the system writes a path with forward slashes the line leaves it as it is, and where it writes the other slash the member that is left takes it.
+
+checkRecordNames | pattern | class member "\\\\" dropped from "[\\\\/]"
+    A path is written with forward slashes where the proofs are asked, so the other slash is never met there. Held by review for a Windows desk, where the selftest catches the break.
+
+checkDispositions | condition | `!git("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/inherited").trim()` ignored in `!existsSync(inherited) || alignedAtHost() || !git("ls-tree", "-r", "--name-only", "HEAD...`
+    Where no commit ever held the folder, none brought it and none brought a record of it, and a record born with its folder is not judged. Only a tree whose last commit dropped the folder, with the folder back on disk, reads differently. Held by review.
+
+checkDispositions | guard | the check `uncited.length === 0` never fires, so its return is lost
+    With nothing on the list, the loop that follows has nothing to judge.
+
+emDashCount | return | `return 0;` gives back 1
+    One dash is within the budget as none is, so a file that is no text is passed over either way.
+
+declaredGenerated | guard | the check `tracked.length === 0` never fires, so its return is lost
+    With no tracked file, git is asked about none and answers with no field.
+
+declaredGenerated | element | `"ignore"` dropped from an array of 3
+    With the third place left out the call's error stream is piped and thrown away, which shows as much as ignoring it.
+
+declaredGenerated | element | property `stdio` dropped from an object of 4
+    git writes to its error stream only where it refuses the question, and a tree whose tracked files it has just listed is not refused. Held by review.
+
+declaredGenerated | guard | the check `out === ""` never fires, so its return is lost
+    An answer of no characters holds no field, so the loop that follows adds nothing.
+
+declaredGenerated | return | `return declared;` gives back undefined #2
+    git answers for every path it is handed, so its answer is empty only where the call was refused, and a tree whose tracked files it has just listed is not refused. Held by review.
+
+declaredGenerated | branch | `i + 2 < fields.length` reads <= (boundary)
+    The fields come in threes with one empty piece after the last, so either bound stops after the last whole entry.
+
+declaredGenerated | constant | 2 becomes 3
+    The fields come in threes with one empty piece after the last, so either bound stops after the last whole entry.
+
+checkEmDashes | guard | the check `over.length === 0` never fires, so its return is lost
+    With nothing on the list, the loop that follows has nothing to judge.
+
+checkInvisible | argument | the first two arguments of `hit[0].codePointAt(0).toString(16).toUpperCase().padStart(4, "0")` swapped
+    Each character the rule names has a number of four digits, so the padding adds nothing either way.
+
+foreignLine | constant | 0 becomes 1
+    A foreign byte that opens the file stands on its first line whether the count begins at it or after it.
+
+foreignLine | branch | `at < bytes.length` reads <= (boundary)
+    Past the last byte there is nothing to read, and nothing equals no byte of the other text, so the walk ends there with the bound or without it.
+
+foreignLine | condition | `at < bytes.length` ignored in `at < bytes.length && bytes[at] === again[at]`
+    Past the last byte there is nothing to read, and nothing equals no byte of the other text, so the walk ends there with the bound or without it.
+
+foreignLine | constant | 1 becomes 2
+    A step of two stops at the foreign byte or at the one after it, which stands on the same line, but for a file whose bytes still match by chance beyond it. Held by review.
+
+checkRecordLinks | pattern | class member "/" dropped from "[\\\\/]"
+    Where the system writes a path with forward slashes the line leaves it as it is, and where it writes the other slash the member that is left takes it.
+
+checkRecordLinks | pattern | class member "\\\\" dropped from "[\\\\/]"
+    A path is written with forward slashes where the proofs are asked, so the other slash is never met there. Held by review for a Windows desk, where the selftest catches the break.
+
+checkRecordLinks | pattern | alternative "#" dropped
+    A link with no path resolves to the page's own folder, which is there.
+
+SPLICE | pattern | lower bound of {0,400} one higher
+    A clause of no characters has no words to count.
+
+landingBase | return | `return null;` gives back undefined
+    git knows no ref of that name and answers with nothing, which is what the line leaves out for a tree with no main.
+
+unlandedRecords | condition | `p` ignored in `p && isRecord(p)`
+    The empty name is no record.
+
+proseBlocks | branch | `block.length > 0` reads >= (boundary)
+    An empty block holds no line to read.
+
+spliceCandidates | constant | 0 becomes 1 #2
+    The first line starts at nought, which no colon stands before, so the first guess is always replaced.
+
+codespellPresent | element | property `encoding` dropped from an object of 1
+    Only the status the speller ends with is read, which no encoding changes.
+
+skipped | pattern | class member "$" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "(" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member ")" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "+" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "[" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "\\\\" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "\\]" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "^" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "{" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "|" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+skipped | pattern | class member "}" dropped from "[.+^${}()|[\\]\\\\]"
+    No name on the skip list holds the character, so there is none to guard.
+
+spellingBatches | constant | 0 becomes 1
+    The first path opens a run, which sets the count anew.
+
+adviseSpelling | element | property `encoding` dropped from an object of 2
+    What the speller printed is turned to text on the next line whatever it arrives as.
+
+WORKFLOW_COMMENT | pattern | anchor $ dropped
+    Only a line that holds a lone carriage return, or another character this language ends a line at, reads differently. Held by review.
+
+WORKFLOW_COMMENT | pattern | quantifier * after "(?:^|\\s)#." changed, the part must be present
+    A number sign with nothing after it hides nothing.
+
+namesFolder | pattern | class member "\\]" dropped from "[.*+?^${}()|[\\]\\\\]"
+    A brace or a closing bracket is read as itself while its partner is still guarded, so a name that holds one is matched all the same.
+
+namesFolder | pattern | class member "{" dropped from "[.*+?^${}()|[\\]\\\\]"
+    A brace or a closing bracket is read as itself while its partner is still guarded, so a name that holds one is matched all the same.
+
+namesFolder | pattern | class member "}" dropped from "[.*+?^${}()|[\\]\\\\]"
+    A brace or a closing bracket is read as itself while its partner is still guarded, so a name that holds one is matched all the same.
+
+unnamedFolders | branch | `folders.length > 0` reads >= (boundary)
+    Only a tree with no project kept inside it, or one no repository holds, reads differently, and neither has a folder to ask about.
+
+unnamedFolders | condition | `folders.length > 0` ignored in `folders.length > 0 && top`
+    Only a tree with no project kept inside it, or one no repository holds, reads differently, and neither has a folder to ask about.
+
+unnamedFolders | condition | `top` ignored in `folders.length > 0 && top`
+    Only a tree with no project kept inside it, or one no repository holds, reads differently, and neither has a folder to ask about.
+
+USES_LINE | pattern | anchor $ dropped
+    Only a line that holds a lone carriage return, or another character this language ends a line at, reads differently. Held by review.
+
+checkStaleBranches | guard | the check `!localMain()` never fires, so its return is lost
+    Without a main, the count that follows has no answer, so no branch is named.
+
+top level | argument | the first two arguments of `match[1].replace(/^\.\//, "")` swapped
+    The swap only adds names that no folder and no file carries.
+
+recordHunks | branch | `h.minus.length + h.plus.length > 0` reads >= (boundary)
+    A hunk with no changed line has two lists of one length and no pair to refuse.
+
+top level | argument | the first two arguments of `git("log", "-p", "--cc", "--format=%x01%H", "--unified=0", "-M", "-...` swapped
+    The swap hands git its own word for a pager ahead of the same question, and with no terminal to page to it answers the same.
+
+top level | branch | `newline === -1` reads !== (opposite)
+    Only the first twelve characters are kept, and they are the commit's either way.
+
+top level | constant | 1 becomes 2 #9
+    Only the first twelve characters are kept, and they are the commit's either way.
+
+top level | constant | 1 becomes 2 #10
+    A commit's line with no patch after it holds no hunk either way.
+
+top level | constant | 1 becomes 2 #11
+    A blank line stands between a commit's line and its patch, so the patch is read whole from either place.
+
+top level | constant | 0 becomes 1 #16
+    The line that holds a class is not empty, so one character further is still on it.
+
+top level | pattern | quantifier + after ">=\\s*(\\d" changed, the part may be absent
+    Only a version written without one of its numbers reads differently, and no tool or document writes one so.
+
+lockedPackages | constant | 1 becomes 2
+    Only an entry outside the installed packages reads differently, the root's own or a workspace's, and what is cut from its path is no name an approval carries. Held by review.
+
+lockedPackages | guard | the check `at === -1` never fires, so its continue is lost
+    Only an entry outside the installed packages reads differently, the root's own or a workspace's, and what is cut from its path is no name an approval carries. Held by review.
+
+declaredFloor | pattern | quantifier + after "*(\\d+(?:\\.\\d" changed, the part may be absent
+    Here the floor is only asked whether it is there, and one read with a dot after it still is.
+
+declaredFloor | pattern | quantifier + after ">=\\s*(\\d" changed, the part may be absent
+    Only a version written without one of its numbers reads differently, and no tool or document writes one so.
