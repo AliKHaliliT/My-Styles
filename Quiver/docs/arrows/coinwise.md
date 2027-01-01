@@ -13,4 +13,4 @@
 - **Claims resting on it**:
   [0008, The tie rule moves the total by dollars, not cents](../claims/0008-the-tie-rule-moves-the-total-by-dollars-not-cents.md) and
   [0009, Half even cancels the drift that half up accumulates](../claims/0009-half-even-cancels-the-drift-that-half-up-accumulates.md).
-- **Verified**: 0008 at a9fdd7c38e0c, 0009 at a9fdd7c38e0c.
+- **Verified**: 0008 at ad067e191b64, 0009 at ad067e191b64.
