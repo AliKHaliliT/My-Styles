@@ -1297,6 +1297,29 @@ def check_encoding(problems: list[str], root: Path) -> None:
             problems.append(f"{rel}:{line}: {FOREIGN_BYTE}")
 
 
+def capital_twins(paths: list[str]) -> dict[str, str]:
+    """Each file or folder that meets another once capitals are put aside, by the one it meets; nothing below such a folder is named beside it."""
+    held: dict[str, str] = {}
+    twins: dict[str, str] = {}
+    for path in paths:
+        parts = path.split("/")
+        for depth, _ in enumerate(parts, 1):
+            name = "/".join(parts[:depth])
+            first = held.setdefault(name.lower(), name)
+            if first != name:
+                twins[name] = first
+                break
+    return twins
+
+
+def check_capitals(problems: list[str], root: Path) -> None:
+    """No two tracked names differ in capitals alone, because a system that keeps one of the two checks out a tree with a file of it missing, and Linux, where the workflow runs, keeps both."""
+    if root != ROOT:
+        return
+    for twin, first in capital_twins([path for path in tracked_files() if not path.startswith("arrows/")]).items():
+        problems.append(f"{twin}: {first} differs from it in capitals alone, and Windows and macOS take the two for one; rename one of them")
+
+
 def invariant_rows(text: str) -> list[tuple[int, list[str]]] | None:
     """Every row of the ledger's table after its header, as the line number and its cells, or None without the header."""
     lines = text.split("\n")
@@ -2778,6 +2801,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_em_dashes(problems, root)
     check_invisible(problems, root)
     check_encoding(problems, root)
+    check_capitals(problems, root)
     check_bare_citations(problems, root)
     check_record_immutability(problems, root)
     check_figures(problems, root)
@@ -4621,6 +4645,32 @@ BIBLIOGRAPHY_BULLETS = (
 )
 
 
+# Tracked names, and each that meets an earlier one once capitals are put aside, with the one it meets: a file, a
+# folder named once for all below it, a folder beside a file, and letters past the plain ones. Names that differ in
+# more, or stand in two folders, meet none.
+CAPITAL_ROWS: tuple[tuple[list[str], dict[str, str]], ...] = (
+    (["a/Rules.py", "a/rules.py"], {"a/rules.py": "a/Rules.py"}),
+    (["Notes", "a.md", "notes"], {"notes": "Notes"}),
+    (["Kept/one.py", "Kept/two.py", "kept/one.py", "kept/three.py"], {"kept": "Kept"}),
+    (["a/Deep/inner/x.py", "a/deep/y.py"], {"a/deep": "a/Deep"}),
+    (["a/LICENSE", "a/License/x.md"], {"a/License": "a/LICENSE"}),
+    (["\u00c9t\u00e9.md", "\u00e9t\u00e9.md"], {"\u00e9t\u00e9.md": "\u00c9t\u00e9.md"}),
+    (["a/Rules.py", "b/rules.py", "rules.py"], {}),
+    (["a/Rules.py", "a/rules.pyi", "a/rules_.py"], {}),
+    (["a/x.py", "a/y.py", "a.py"], {}),
+)
+
+
+def prove_capitals() -> int:
+    """Each name that meets an earlier one once capitals are put aside is given with the one it meets, and no other name is."""
+    failures = 0
+    for paths, due in CAPITAL_ROWS:
+        met = capital_twins(paths)
+        if met != due:
+            failures += broken(f"of {paths} the rule for capitals named {met or 'nothing'}, where {due or 'nothing'} was due")
+    return failures
+
+
 def prove_key_form() -> int:
     """Each way a key leaves the form is named, in prose and in the bibliography, what stands inside the form or cites nothing is left alone, and a record older than the rule is passed over."""
     failures = 0
@@ -5339,6 +5389,10 @@ PROJECT_OWNED = (
 PROJECT_UNSEEN = {"embedding": "\u202a", "joiner": "\u2060", "isolate": "\u2066", "mark": "\ufeff"}
 PROJECT_MANIFEST = "# Arrow: planted\n\n- **Style**: [Keel](../ARCHITECTURE.md), a planted style.\n- **Serves**: question 1, by a planted run.\n"
 PROJECT_GONE = "scripts/planted-gone.txt"
+# A second name for a file the project holds and one for a file of its arrow, which the arrow's own audit names, each put
+# into the index by itself, since a system that keeps one of two such names cannot hold both on the disk.
+PROJECT_TWIN = "scripts/Planted-bytes.bin"
+PROJECT_ARROW_TWIN = "arrows/planted/Notes.md"
 # The two documents of the living desk that neither made-up project keeps as the desk writes them: a manifest, which wants an arrow, and the upstream file, which wants an alignment.
 PROJECT_LACKS = ("docs/arrows/planted.md", "docs/UPSTREAM.md")
 
@@ -5423,6 +5477,7 @@ def planted_due() -> tuple[list[str], list[str]]:
         *(f"docs/INVARIANTS.md:{line}: a row is a claim, a holder, and a rung, three cells and none empty" for line in (10, 11)),
         *(f"docs/INVARIANTS.md:{line}: a holder is a tracked path in backticks" for line in (12, 13, 17, 18)),
         f"docs/PLANTED-BYTES.md:5: {FOREIGN_BYTE}",
+        f"scripts/planted-bytes.bin: {PROJECT_TWIN} differs from it in capitals alone, and Windows and macOS take the two for one; rename one of them",
         "docs/PLANTED-OWNED.md:6: cites record 0004 by bare number",
         "docs/PLANTED-UNLISTED.txt: docs/ holds markdown documents only",
         "docs/PLANTED-WORDY.md:3: links to NOWHERE-PLANTED.md, which does not resolve",
@@ -5461,6 +5516,9 @@ def planted_said() -> tuple[list[str], list[str], list[str], str]:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
         fixture_git(root, "add", "--", *tracked)
+        (root / PROJECT_TWIN).write_bytes(tracked["scripts/planted-bytes.bin"])
+        (root / PROJECT_ARROW_TWIN).write_bytes(tracked["arrows/planted/notes.md"])
+        fixture_git(root, "-c", "core.ignorecase=false", "update-index", "--add", "--", PROJECT_TWIN, PROJECT_ARROW_TWIN)
         (root / PROJECT_GONE).unlink()
         # The interpreter is this one and the script is this file's own copy.
         done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
@@ -6134,7 +6192,7 @@ def prove_other_root() -> int:
         (desk / "README.md").write_bytes(DEFECTS.encode() + FOREIGN)
         problems: list[str] = []
         advice: list[str] = []
-        for check in (check_record_names, check_dispositions, check_em_dashes, check_bare_citations, check_stale_branches, check_invisible, check_encoding, check_upstream_kept, check_rooms, check_action_pins, check_record_immutability):
+        for check in (check_record_names, check_dispositions, check_em_dashes, check_bare_citations, check_stale_branches, check_invisible, check_encoding, check_capitals, check_upstream_kept, check_rooms, check_action_pins, check_record_immutability):
             check(problems, desk)
         check_docs_below_top(problems, desk, "")
         for advise in (advise_splices, advise_vocabulary, advise_spelling):
@@ -7248,6 +7306,7 @@ def selftest() -> int:
         prove_withheld_points,
         prove_entry_leaks,
         prove_upstream_points,
+        prove_capitals,
         prove_key_form,
         prove_spelling_batches,
         prove_reach_limits,

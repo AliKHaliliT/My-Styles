@@ -574,6 +574,27 @@ def check_encoding(problems: list[str]) -> None:
             problems.append(f"{rel}:{line}: {FOREIGN_BYTE}")
 
 
+def capital_twins(paths: list[str]) -> dict[str, str]:
+    """Each file or folder that meets another once capitals are put aside, by the one it meets; nothing below such a folder is named beside it."""
+    held: dict[str, str] = {}
+    twins: dict[str, str] = {}
+    for path in paths:
+        parts = path.split("/")
+        for depth, _ in enumerate(parts, 1):
+            name = "/".join(parts[:depth])
+            first = held.setdefault(name.lower(), name)
+            if first != name:
+                twins[name] = first
+                break
+    return twins
+
+
+def check_capitals(problems: list[str]) -> None:
+    """No two tracked names differ in capitals alone, because a system that keeps one of the two checks out a tree with a file of it missing, and Linux, where the workflow runs, keeps both."""
+    for twin, first in capital_twins(own_files()).items():
+        problems.append(f"{twin}: {first} differs from it in capitals alone, and Windows and macOS take the two for one; rename one of them")
+
+
 def invariant_rows(text: str) -> list[tuple[int, list[str]]] | None:
     """Every row of the ledger's table after its header, as the line number and its cells, or None without the header."""
     lines = text.split("\n")
@@ -2036,6 +2057,7 @@ CHECKS: tuple[Callable[..., object], ...] = (
     check_em_dashes,
     check_invisible,
     check_encoding,
+    check_capitals,
     check_bare_citations,
     check_nested,
     check_seams,
@@ -2822,6 +2844,9 @@ PROJECT_OWNED = (
 DEFECTS = "\u2014 \u2014 \u2014 \u200b\nSee decision 0001 in passing.\nWe delve into it here.\nThe reciever waits here.\n"  # codespell:ignore reciever
 FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
 PROJECT_GONE = "scripts/planted-gone.txt"
+# A second name for a file the project holds, put into the index by itself, since a system that keeps one of the two
+# cannot hold both on the disk.
+PROJECT_TWIN = "scripts/Planted-bytes.bin"
 PROJECT_SKIPPED = {".git": "planted_in_git.py", ".venv": "planted_in_venv.py", "node_modules": "planted_in_modules.py", "__pycache__": "planted_in_cache.py", ".ruff_cache": "planted_in_ruff.py", "dist": "planted_in_dist.py", "build": "planted_in_build.py"}
 
 
@@ -2894,6 +2919,7 @@ def planted_due() -> tuple[list[str], list[str]]:
         "plain-planted/notes.md:2: cites record 0001 by bare number",
         "docs/PLANTED-OWNED.md:6: cites record 0004 by bare number",
         f"docs/PLANTED-BYTES.md:5: {FOREIGN_BYTE}",
+        f"scripts/planted-bytes.bin: {PROJECT_TWIN} differs from it in capitals alone, and Windows and macOS take the two for one; rename one of them",
         "README.md: claims Python 3.11+ while the tree declares 3.14",
         *(f"README.md:5: names the module `{root}.ghost`, which does not exist" for root in PROJECT_ROOTS),
         "docs/ARCHITECTURE.md:18: names `docs/GHOST-LISTED-PLANTED.md`, which does not exist",
@@ -2943,6 +2969,8 @@ def prove_planted_project() -> int:
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_bytes(data)
         fixture_git(root, "add", "--", *tracked)
+        (root / PROJECT_TWIN).write_bytes(tracked["scripts/planted-bytes.bin"])
+        fixture_git(root, "-c", "core.ignorecase=false", "update-index", "--add", "--", PROJECT_TWIN)
         (root / PROJECT_GONE).unlink()
         # The interpreter is this one and the script is this file's own copy.
         done = subprocess.run([sys.executable, AUDIT_HOME], cwd=root, env=fixture_env(PYTHONPATH=str(hidden)), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)  # noqa: S603
@@ -3603,6 +3631,32 @@ def state_point_plants(today: date) -> list[tuple[str, str, str | None]]:
         ("an older date inside an entry", canon.replace("- Nothing queued.\n", f"- Planted work first seen (2025-01-01), verified again {stamp}\n"), None),
         ("a date pressed against the entry's words", canon.replace("- Nothing queued.\n", f"- Planted work{stamp}\n"), None),
     ]
+
+
+# Tracked names, and each that meets an earlier one once capitals are put aside, with the one it meets: a file, a
+# folder named once for all below it, a folder beside a file, and letters past the plain ones. Names that differ in
+# more, or stand in two folders, meet none.
+CAPITAL_ROWS: tuple[tuple[list[str], dict[str, str]], ...] = (
+    (["a/Rules.py", "a/rules.py"], {"a/rules.py": "a/Rules.py"}),
+    (["Notes", "a.md", "notes"], {"notes": "Notes"}),
+    (["Kept/one.py", "Kept/two.py", "kept/one.py", "kept/three.py"], {"kept": "Kept"}),
+    (["a/Deep/inner/x.py", "a/deep/y.py"], {"a/deep": "a/Deep"}),
+    (["a/LICENSE", "a/License/x.md"], {"a/License": "a/LICENSE"}),
+    (["\u00c9t\u00e9.md", "\u00e9t\u00e9.md"], {"\u00e9t\u00e9.md": "\u00c9t\u00e9.md"}),
+    (["a/Rules.py", "b/rules.py", "rules.py"], {}),
+    (["a/Rules.py", "a/rules.pyi", "a/rules_.py"], {}),
+    (["a/x.py", "a/y.py", "a.py"], {}),
+)
+
+
+def prove_capitals() -> int:
+    """Each name that meets an earlier one once capitals are put aside is given with the one it meets, and no other name is."""
+    failures = 0
+    for paths, due in CAPITAL_ROWS:
+        met = capital_twins(paths)
+        if met != due:
+            failures += wrong(f"of {paths} the rule for capitals named {met or 'nothing'}, where {due or 'nothing'} was due")
+    return failures
 
 
 def prove_state_points() -> int:
@@ -5226,6 +5280,7 @@ def selftest() -> int:
         prove_record_dashes,
         prove_twin_numbers,
         prove_state_plants,
+        prove_capitals,
         prove_state_points,
         prove_entry_leaks,
         prove_upstream_plants,

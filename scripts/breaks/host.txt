@@ -112,6 +112,9 @@ added_commits | condition | `current is not None` ignored in `line and current i
 check_record_names | condition | `not docs.is_dir()` ignored in `root != ROOT or not docs.is_dir()`
     A folder that is not there holds no file, so what follows finds nothing to judge.
 
+check_capitals | guard | the check `root != ROOT` never fires, so its return is lost
+    No two names of this tree meet once capitals are put aside, so the rule finds nothing of it from any root; in a tree that holds such a pair the proof of another root names the break. Held by review.
+
 check_dispositions | condition | `root != ROOT` ignored in `root != ROOT or not inherited.is_dir() or aligned_at_host(root) or not git("ls-tree", "...`
     This tree's last commit holds no inherited folder, so the line's last condition returns before the rule reads anything; in a tree that holds one, the proof of another root names the break. Held by review.
 
