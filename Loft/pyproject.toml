@@ -168,6 +168,9 @@ implicit_reexport = true
 # The suite runs in a shuffled order under a seed the run prints, so a test that leans on
 # its neighbor fails on the day it is written; replay a run with --randomly-seed=<printed>.
 testpaths = ["tests"]
+# The folders the runner passes over are its own default ones without CVS. It compares a name as the
+# system compares those of files, so on Windows that one left out every suite in a folder named cvs.
+norecursedirs = ["*.egg", ".*", "_darcs", "build", "dist", "node_modules", "venv", "{arch}"]
 # The design harness is a tool of the style kept with the audits, and the suite's root conftest
 # names it as a plugin, so the folder that holds it is on the import path of a test run.
 pythonpath = ["scripts"]
