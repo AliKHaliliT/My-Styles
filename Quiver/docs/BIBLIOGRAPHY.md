@@ -109,15 +109,20 @@ Evidence floor: grey, first tier
   arXiv 2607.21461, version 2 of 2026-07-24, read in its arXiv rendering on
   2026-10-02. Read for the fields of the research state its agent keeps,
   the ablation of that state and its outer loop, and the distribution of
-  its confidence score.
-  Source: preprint, checked 2026-10-02.
+  its confidence score. Version 3 of 2026-09-01, compared word by word on
+  2027-01-01, adds three references and the places that cite them.
+  Source: preprint, checked 2027-01-01.
 - **zeng2025**: Zeng, Weihao, Keqing He, Chuqiao Kuang, Xiaoguang Li, and
-  Junxian He. 2025. "Pushing Test-Time Scaling Limits of Deep Search with
-  Asymmetric Verification." arXiv 2510.06135, version of 2025-10-07, read
-  in its arXiv rendering on 2026-10-02. Read for the cost of verifying a
-  candidate against finding one and the gap between finding an answer
-  among samples and selecting it.
-  Source: preprint, checked 2026-10-02.
+  Junxian He. 2026. "Pushing Test-Time Scaling Limits of Deep Search with
+  Asymmetric Verification." International Conference on Learning
+  Representations, ICLR 2026, pages 115758 to 115778. Read on 2026-10-02
+  as a preprint, arXiv 2510.06135, version of 2025-10-07, whose year the
+  key keeps, for the cost of verifying a candidate against finding one and
+  the gap between finding an answer among samples and selecting it. Every
+  figure this inquiry quotes from it was looked up in the published paper
+  on 2027-01-01 and stands there. The climb from 35.7 to 40.8 starts there
+  from a majority vote over 16 samples, where the preprint says 8.
+  Source: reviewed.
 - **peppolbis3-2026**: OpenPeppol. 2026. "Peppol BIS Billing 3.0," version
   3.0.21, the core invoice usage specification of EN 16931, as published at
   docs.peppol.eu and read on 2026-10-16. Read in its sections on rounding and
