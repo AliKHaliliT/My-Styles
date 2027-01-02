@@ -1,6 +1,6 @@
 # 0182. Collect a scratch project in the process already running
 
-Status: Accepted
+Status: Superseded by [0187](0187-hand-a-scratch-project-s-run-the-share-option-alone.md)
 Date: 2027-01-01
 
 ## Context

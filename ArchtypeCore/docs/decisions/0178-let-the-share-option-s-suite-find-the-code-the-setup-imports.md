@@ -1,6 +1,6 @@
 # 0178. Let the share option's suite find the code the setup imports
 
-Status: Accepted
+Status: Superseded by [0187](0187-hand-a-scratch-project-s-run-the-share-option-alone.md)
 Date: 2026-12-28
 
 ## Context
